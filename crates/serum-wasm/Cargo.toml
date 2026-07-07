@@ -1,0 +1,19 @@
+[package]
+name = "serum-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WebAssembly bindings for serum-core — in-browser AQ scoring, semantic consistency, and examiner-score extraction for the scorecard playground"
+keywords = ["ai", "llm", "wasm", "scoring", "alignment"]
+categories = ["development-tools", "wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serum-core = { workspace = true }
+wasm-bindgen = "0.2"
+serde.workspace = true
+serde_json.workspace = true

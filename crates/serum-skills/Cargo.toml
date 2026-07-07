@@ -1,0 +1,18 @@
+[package]
+name = "serum-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "SKILL.md / skill-bundle handling for Serum — frontmatter parsing and bundle loading for skill-aware assessment"
+keywords = ["ai", "skills", "claude", "skill-md", "parsing"]
+categories = ["development-tools", "parsing"]
+
+[dependencies]
+serum-core.workspace = true
+thiserror.workspace = true
+yaml-rust2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

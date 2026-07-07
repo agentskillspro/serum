@@ -1,0 +1,20 @@
+[package]
+name = "serum-examiner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "LLM-as-judge (Examiner) abstraction for Serum — the trait plus a deterministic mock for offline testing"
+keywords = ["ai", "llm", "evaluation", "judge", "examiner"]
+categories = ["development-tools"]
+
+[dependencies]
+serum-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

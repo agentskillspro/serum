@@ -1,0 +1,31 @@
+{
+  "name": "Dev-Tools Demo",
+  "version": "0.1.0",
+  "vertical": "dev-tools",
+  "description": "A tiny illustrative battery for the offline CLI walkthrough.",
+  "anchor_model": "anchor-x",
+  "domain_keywords": ["rust", "wasm", "scoring"],
+  "probes": [
+    {
+      "id": "p1",
+      "instruction": "Summarize what serum-core provides.",
+      "expected_output": "pure wasm-able AQ scoring and domain types",
+      "family": "compression",
+      "domain_keywords": ["scoring", "wasm"]
+    },
+    {
+      "id": "p2",
+      "instruction": "Explain the cognitive AQ formula.",
+      "expected_output": "0.4 times literal recall plus 0.6 times conceptual alignment",
+      "family": "concept",
+      "domain_keywords": ["aq", "formula"]
+    },
+    {
+      "id": "p3",
+      "instruction": "What is a Psyche?",
+      "expected_output": "the encoded behavioral profile of a domain",
+      "family": "qa",
+      "domain_keywords": ["psyche"]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+[package]
+name = "serum-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Assessment orchestration for Serum — runs a battery of probes through an Examiner against a candidate and aggregates an AQ scorecard"
+keywords = ["ai", "llm", "evaluation", "orchestration", "alignment"]
+categories = ["development-tools"]
+
+[dependencies]
+serum-core.workspace = true
+serum-examiner.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

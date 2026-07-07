@@ -1,0 +1,16 @@
+[package]
+name = "serum-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure, embeddable, wasm-able scoring core for Serum — AQ computation, semantic consistency, and the Psyche/Probe/Skill/Assessment domain types"
+keywords = ["ai", "llm", "evaluation", "scoring", "alignment"]
+categories = ["development-tools", "science"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
