@@ -11,6 +11,7 @@ categories = ["development-tools"]
 
 [dependencies]
 serum-core.workspace = true
+serum-llm.workspace = true
 serum-examiner.workspace = true
 serde.workspace = true
 serde_json.workspace = true

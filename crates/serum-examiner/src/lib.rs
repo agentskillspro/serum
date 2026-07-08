@@ -5,12 +5,14 @@
 //! anchor's expected output and an optional domain rubric) and returns a numeric
 //! [`Judgment`] on a 0–10 scale plus reasoning.
 //!
-//! The OSS core ships one concrete implementation, [`MockExaminer`], which is
-//! fully **deterministic** (lexical overlap → score) so batteries can be run and
-//! tested offline with no API keys and no network. Real provider-backed
-//! examiners live behind the same [`Examiner`] trait; see [`stub`] for the wiring
-//! contract they must satisfy. They are intentionally *not* built here to keep
-//! the OSS engine dependency-light (no HTTP client, no provider SDKs).
+//! The OSS core ships two implementations behind the same [`Examiner`] trait:
+//! [`MockExaminer`], which is fully **deterministic** (lexical overlap → score)
+//! so batteries can be run and tested offline with no API keys and no network;
+//! and [`LlmExaminer`], a real provider-backed LLM-as-judge built on
+//! [`serum_llm::LlmClient`] that calls the judge model (default
+//! `anthropic/claude-opus-4-8`) and recovers a 0–10 score with
+//! [`serum_core::extract_numeric_score`]. [`stub`] documents the older wiring
+//! contract and remains as a descriptor.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -156,6 +158,100 @@ impl Examiner for MockExaminer {
     }
 }
 
+/// Map an [`serum_llm::LlmError`] onto an [`ExaminerError`].
+fn map_llm_error(e: serum_llm::LlmError) -> ExaminerError {
+    use serum_llm::LlmError as L;
+    match e {
+        L::UnknownProvider(_)
+        | L::InvalidModel(_)
+        | L::MissingApiKey(_)
+        | L::MissingBaseUrl(_)
+        | L::Unsupported(_, _) => ExaminerError::Unavailable(e.to_string()),
+        L::Parse { .. } | L::Refused { .. } => ExaminerError::Parse(e.to_string()),
+        L::Transport { .. } | L::Api { .. } => ExaminerError::Transport(e.to_string()),
+    }
+}
+
+/// A real, provider-backed examiner (LLM-as-judge) built on [`serum_llm::LlmClient`].
+///
+/// It renders the [`JudgeRequest`] into a scoring prompt, asks the judge model
+/// for a 0–10 rating, and recovers the numeric score with
+/// [`serum_core::extract_numeric_score`]. The default judge model is
+/// [`serum_llm::DEFAULT_ANTHROPIC_MODEL`] (`anthropic/claude-opus-4-8`).
+///
+/// This is the online counterpart to [`MockExaminer`]; the CLI selects it only
+/// when the relevant provider API key is present in the environment.
+#[derive(Debug, Clone)]
+pub struct LlmExaminer {
+    client: serum_llm::LlmClient,
+    model: String,
+}
+
+impl LlmExaminer {
+    /// The default judge model (`anthropic/claude-opus-4-8`).
+    pub const DEFAULT_MODEL: &'static str = "anthropic/claude-opus-4-8";
+
+    /// Build an examiner over an explicit client and litellm `provider/model`.
+    pub fn new(client: serum_llm::LlmClient, model: impl Into<String>) -> Self {
+        LlmExaminer { client, model: model.into() }
+    }
+
+    /// Build an examiner from the environment using the default judge model.
+    pub fn from_env() -> Self {
+        LlmExaminer::new(serum_llm::LlmClient::from_env(), Self::DEFAULT_MODEL)
+    }
+
+    /// The system prompt steering the judge toward a numeric verdict.
+    fn system_prompt() -> &'static str {
+        "You are a strict grading judge for behavioral LLM testing. Compare a \
+         candidate response against a reference answer for the same instruction \
+         and rate how well the candidate matches the reference's meaning and \
+         intent on a 0 to 10 scale (10 = fully equivalent, 0 = unrelated or \
+         wrong). Reply with a single line `Score: N/10` followed by one short \
+         sentence of justification."
+    }
+
+    fn render(request: &JudgeRequest) -> String {
+        let mut prompt = format!(
+            "Instruction:\n{}\n\nReference answer:\n{}\n\nCandidate response:\n{}\n",
+            request.instruction, request.expected, request.actual
+        );
+        if let Some(rubric) = &request.rubric {
+            prompt.push_str(&format!("\nAdditional rubric / context:\n{rubric}\n"));
+        }
+        prompt.push_str("\nGrade the candidate now.");
+        prompt
+    }
+}
+
+#[async_trait]
+impl Examiner for LlmExaminer {
+    async fn judge(&self, request: &JudgeRequest) -> Result<Judgment, ExaminerError> {
+        let messages = [
+            serum_llm::ChatMessage::system(Self::system_prompt()),
+            serum_llm::ChatMessage::user(Self::render(request)),
+        ];
+        let completion = self
+            .client
+            .complete(&self.model, &messages)
+            .await
+            .map_err(map_llm_error)?;
+
+        let score = serum_core::extract_numeric_score(&completion.text).ok_or_else(|| {
+            ExaminerError::Parse(format!(
+                "judge did not return a numeric score; got: {}",
+                completion.text
+            ))
+        })?;
+
+        Ok(Judgment { score, reasoning: completion.text })
+    }
+
+    fn id(&self) -> &str {
+        "llm-examiner"
+    }
+}
+
 /// Wiring contract for real, provider-backed examiners (future work).
 ///
 /// A production examiner (OpenAI, Anthropic, a local Ollama endpoint, …) is a
@@ -261,5 +357,30 @@ mod tests {
         let ex = stub::HttpExaminer::new("anthropic", "claude-x");
         let err = ex.judge(&JudgeRequest::new("i", "e", "a")).await.unwrap_err();
         assert!(matches!(err, ExaminerError::Unavailable(_)));
+    }
+
+    #[test]
+    fn llm_examiner_default_model() {
+        assert_eq!(LlmExaminer::DEFAULT_MODEL, "anthropic/claude-opus-4-8");
+    }
+
+    #[tokio::test]
+    async fn llm_examiner_unknown_provider_is_unavailable() {
+        // Offline: an unknown provider fails at the registry before any network.
+        let client = serum_llm::LlmClient::from_env();
+        let ex = LlmExaminer::new(client, "bogus/model");
+        let err = ex.judge(&JudgeRequest::new("i", "e", "a")).await.unwrap_err();
+        assert!(matches!(err, ExaminerError::Unavailable(_)));
+    }
+
+    #[test]
+    fn llm_examiner_prompt_includes_all_fields() {
+        let mut req = JudgeRequest::new("Summarize", "the reference", "the candidate");
+        req.rubric = Some("input: notes".into());
+        let rendered = LlmExaminer::render(&req);
+        assert!(rendered.contains("Summarize"));
+        assert!(rendered.contains("the reference"));
+        assert!(rendered.contains("the candidate"));
+        assert!(rendered.contains("input: notes"));
     }
 }

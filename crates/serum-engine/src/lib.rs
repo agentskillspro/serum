@@ -125,6 +125,62 @@ impl Candidate for MockCandidate {
     }
 }
 
+/// A real candidate that runs the model under test through [`serum_llm::LlmClient`].
+///
+/// Each probe is turned into a chat request (`instruction` as the user turn,
+/// with the probe `input` appended when present) and the model's reply text is
+/// returned verbatim for grading. Use it for online assessment; keep
+/// [`MockCandidate`] for the offline / test path.
+#[derive(Debug, Clone)]
+pub struct LlmCandidate {
+    client: serum_llm::LlmClient,
+    model: String,
+}
+
+impl LlmCandidate {
+    /// The default candidate model (`anthropic/claude-opus-4-8`).
+    pub const DEFAULT_MODEL: &'static str = "anthropic/claude-opus-4-8";
+
+    /// Build a candidate over an explicit client and litellm `provider/model` string.
+    pub fn new(client: serum_llm::LlmClient, model: impl Into<String>) -> Self {
+        LlmCandidate { client, model: model.into() }
+    }
+
+    /// Build a candidate from the environment using the given litellm `provider/model`.
+    pub fn from_env(model: impl Into<String>) -> Self {
+        LlmCandidate::new(serum_llm::LlmClient::from_env(), model)
+    }
+
+    fn render(probe: &Probe) -> String {
+        match &probe.input {
+            Some(input) if !input.is_empty() => {
+                format!("{}\n\nInput:\n{}", probe.instruction, input)
+            }
+            _ => probe.instruction.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl Candidate for LlmCandidate {
+    async fn respond(&self, probe: &Probe) -> Result<String, EngineError> {
+        let messages = [serum_llm::ChatMessage::user(LlmCandidate::render(probe))];
+        let completion =
+            self.client
+                .complete(&self.model, &messages)
+                .await
+                .map_err(|e| EngineError::Candidate {
+                    probe_id: probe.id.clone(),
+                    message: e.to_string(),
+                })?;
+        Ok(completion.text)
+    }
+
+    fn id(&self) -> &str {
+        &self.model
+    }
+}
+
 /// The assessment engine. Wraps an [`Examiner`] and runs batteries against candidates.
 pub struct Engine<E: Examiner> {
     examiner: E,
@@ -263,6 +319,30 @@ mod tests {
         assert!(a.aq < 20.0);
         assert_eq!(a.level, AssessmentLevel::Critical);
         assert!(!a.notes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn llm_candidate_unknown_provider_errors_offline() {
+        let cand = LlmCandidate::from_env("bogus/model");
+        let probe = &demo_psyche().probes[0];
+        let err = cand.respond(probe).await.unwrap_err();
+        assert!(matches!(err, EngineError::Candidate { .. }));
+    }
+
+    #[test]
+    fn llm_candidate_render_includes_input() {
+        let probe = Probe {
+            id: "p".into(),
+            instruction: "Do X".into(),
+            input: Some("payload".into()),
+            expected_output: String::new(),
+            family: ProbeFamily::Concept,
+            domain_keywords: vec![],
+            embedding: None,
+        };
+        let rendered = LlmCandidate::render(&probe);
+        assert!(rendered.contains("Do X"));
+        assert!(rendered.contains("payload"));
     }
 
     #[tokio::test]
