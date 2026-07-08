@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 serum-core.workspace = true
+serum-llm.workspace = true
 serum-engine.workspace = true
 serum-examiner.workspace = true
 serum-skills.workspace = true

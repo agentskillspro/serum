@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serum_core::{cognitive_aq, weighted_alignment, AssessmentLevel, Psyche};
-use serum_engine::{Engine, MockCandidate};
-use serum_examiner::MockExaminer;
+use serum_engine::{Candidate, Engine, LlmCandidate, MockCandidate};
+use serum_examiner::{Examiner, LlmExaminer, MockExaminer};
 
 #[derive(Parser)]
 #[command(name = "serum")]
@@ -27,18 +27,29 @@ struct Cli {
 enum Commands {
     /// Run a battery (Psyche) against a candidate and report an AQ scorecard.
     ///
-    /// Offline by default: candidate responses are graded by the deterministic
-    /// MockExaminer, so no API keys or network are required.
+    /// Runs live against a real provider when `--model` is a litellm
+    /// `provider/model` string (e.g. `anthropic/claude-opus-4-8`) and the
+    /// matching API key is present in the environment; otherwise falls back to
+    /// the deterministic offline mock (perfect anchor-echoing candidate +
+    /// MockExaminer) and prints a note. Supplying `--responses` always replays
+    /// offline.
     Assess {
         /// Path to a battery / Psyche JSON file.
         battery: PathBuf,
 
-        /// Candidate model identifier (recorded on the scorecard).
+        /// Candidate model. A litellm `provider/model` (e.g.
+        /// `anthropic/claude-opus-4-8`) runs live when its key is set; any other
+        /// value is treated as an offline label.
         #[arg(short, long, default_value = "mock-candidate")]
         model: String,
 
+        /// Judge model for grading (litellm `provider/model`). Used live only
+        /// when the candidate runs live and this provider's key is present.
+        #[arg(long, default_value = LlmExaminer::DEFAULT_MODEL)]
+        judge: String,
+
         /// Optional JSON file mapping `probe_id` -> candidate response.
-        /// When omitted, a perfect (anchor-echoing) candidate is used.
+        /// When supplied, replays offline (no network) regardless of `--model`.
         #[arg(long)]
         responses: Option<PathBuf>,
 
@@ -84,9 +95,10 @@ async fn main() -> Result<()> {
         Commands::Assess {
             battery,
             model,
+            judge,
             responses,
             json,
-        } => cmd_assess(battery, model, responses, json).await,
+        } => cmd_assess(battery, model, judge, responses, json).await,
         Commands::Score {
             fingerprint,
             literal_recall,
@@ -99,6 +111,7 @@ async fn main() -> Result<()> {
 async fn cmd_assess(
     battery: PathBuf,
     model: String,
+    judge: String,
     responses: Option<PathBuf>,
     json: bool,
 ) -> Result<()> {
@@ -107,22 +120,44 @@ async fn cmd_assess(
     let psyche: Psyche = serde_json::from_str(&raw)
         .with_context(|| format!("parsing battery {} as a Psyche", battery.display()))?;
 
-    let candidate = match responses {
-        Some(path) => {
-            let raw = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading responses {}", path.display()))?;
-            let map: HashMap<String, String> = serde_json::from_str(&raw)
-                .with_context(|| format!("parsing responses {}", path.display()))?;
-            MockCandidate::from_map(map)
+    // Decide the candidate. A supplied responses file always replays offline.
+    // Otherwise run live only when `--model` names a provider with a key.
+    let candidate_live = responses.is_none() && serum_llm::credentials_available(&model);
+
+    let candidate: Box<dyn Candidate> = if let Some(path) = &responses {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading responses {}", path.display()))?;
+        let map: HashMap<String, String> = serde_json::from_str(&raw)
+            .with_context(|| format!("parsing responses {}", path.display()))?;
+        Box::new(MockCandidate::from_map(map))
+    } else if candidate_live {
+        Box::new(LlmCandidate::from_env(&model))
+    } else {
+        if serum_llm::provider_is_known(&model) {
+            eprintln!(
+                "note: no API key for `{model}` in the environment — falling back to the \
+                 offline mock candidate (perfect anchor echo). Set the provider key to run live."
+            );
         }
-        None => MockCandidate::perfect(),
+        Box::new(MockCandidate::perfect())
     };
 
-    let engine = Engine::new(MockExaminer::new());
-    let assessment = engine
-        .assess(&psyche, &candidate, &model)
-        .await
-        .context("running assessment")?;
+    // Grade live with LlmExaminer only when the candidate is live and the judge
+    // provider has credentials; otherwise use the deterministic MockExaminer.
+    let judge_live = candidate_live && serum_llm::credentials_available(&judge);
+
+    let assessment = if judge_live {
+        let examiner = LlmExaminer::new(serum_llm::LlmClient::from_env(), &judge);
+        run_assessment(&psyche, candidate.as_ref(), examiner, &model).await?
+    } else {
+        if candidate_live {
+            eprintln!(
+                "note: no API key for judge `{judge}` — grading offline with the deterministic \
+                 MockExaminer (lexical overlap)."
+            );
+        }
+        run_assessment(&psyche, candidate.as_ref(), MockExaminer::new(), &model).await?
+    };
 
     if json {
         println!("{}", serde_json::to_string_pretty(&assessment)?);
@@ -149,6 +184,20 @@ async fn cmd_assess(
         }
     }
     Ok(())
+}
+
+/// Run a battery through an engine over the given examiner. Generic so the
+/// caller can pick either `MockExaminer` (offline) or `LlmExaminer` (live).
+async fn run_assessment<E: Examiner>(
+    psyche: &Psyche,
+    candidate: &dyn Candidate,
+    examiner: E,
+    label: &str,
+) -> Result<serum_core::Assessment> {
+    Engine::new(examiner)
+        .assess(psyche, candidate, label)
+        .await
+        .context("running assessment")
 }
 
 fn cmd_score(
