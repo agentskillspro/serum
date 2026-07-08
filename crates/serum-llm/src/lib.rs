@@ -1,0 +1,65 @@
+//! # serum-llm
+//!
+//! A multi-provider async chat-completion client for [Serum](https://github.com/claudeskillspro/serum).
+//! Serum tests models across providers, so it needs to actually call the major
+//! LLM providers. This crate does that behind one small surface — [`LlmClient`]
+//! and [`LlmClient::complete`] — using **litellm-style `provider/model` strings**
+//! to pick the transport.
+//!
+//! ```no_run
+//! use serum_llm::{ChatMessage, LlmClient};
+//!
+//! # async fn demo() -> Result<(), serum_llm::LlmError> {
+//! let client = LlmClient::from_env();
+//! let reply = client
+//!     .complete("anthropic/claude-opus-4-8", &[ChatMessage::user("Say hi.")])
+//!     .await?;
+//! println!("{}", reply.text);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## Providers
+//!
+//! Three transports cover the majors (litellm's provider list):
+//!
+//! | Provider     | Transport         | Default base URL                                        | API key env(s)                          |
+//! |--------------|-------------------|---------------------------------------------------------|-----------------------------------------|
+//! | `anthropic`  | Anthropic native  | `https://api.anthropic.com`                             | `ANTHROPIC_API_KEY`                     |
+//! | `openai`     | OpenAI-compatible | `https://api.openai.com/v1`                            | `OPENAI_API_KEY`                        |
+//! | `groq`       | OpenAI-compatible | `https://api.groq.com/openai/v1`                       | `GROQ_API_KEY`                          |
+//! | `mistral`    | OpenAI-compatible | `https://api.mistral.ai/v1`                            | `MISTRAL_API_KEY`                       |
+//! | `deepseek`   | OpenAI-compatible | `https://api.deepseek.com/v1`                          | `DEEPSEEK_API_KEY`                      |
+//! | `together`   | OpenAI-compatible | `https://api.together.xyz/v1`                          | `TOGETHER_API_KEY` / `TOGETHERAI_API_KEY` |
+//! | `perplexity` | OpenAI-compatible | `https://api.perplexity.ai`                            | `PERPLEXITYAI_API_KEY`                  |
+//! | `xai`        | OpenAI-compatible | `https://api.x.ai/v1`                                  | `XAI_API_KEY`                           |
+//! | `openrouter` | OpenAI-compatible | `https://openrouter.ai/api/v1`                         | `OPENROUTER_API_KEY`                    |
+//! | `fireworks`  | OpenAI-compatible | `https://api.fireworks.ai/inference/v1`               | `FIREWORKS_API_KEY`                     |
+//! | `azure`      | OpenAI-compatible | `$AZURE_API_BASE`                                      | `AZURE_API_KEY`                         |
+//! | `ollama`     | OpenAI-compatible | `${OLLAMA_API_BASE:-http://localhost:11434}/v1` (key optional) | —                          |
+//! | `gemini`     | Gemini native     | `https://generativelanguage.googleapis.com/v1beta`    | `GEMINI_API_KEY` / `GOOGLE_API_KEY`     |
+//!
+//! **AWS Bedrock** (`bedrock`) and **Google Vertex** (`vertex`) are recognized
+//! but return [`LlmError::Unsupported`] — their SigV4 / OAuth service-account
+//! auth is heavier and is tracked as future work (see the registry `TODO`s).
+//!
+//! A missing key for a selected provider surfaces as [`LlmError::MissingApiKey`]
+//! *before* any network call. The registry is a single static table
+//! ([`registry`]); adding a provider is one entry.
+
+mod anthropic;
+mod client;
+mod error;
+mod gemini;
+mod message;
+mod openai;
+pub mod registry;
+
+pub use client::{LlmClient, LlmClientBuilder, DEFAULT_MAX_TOKENS};
+pub use error::LlmError;
+pub use message::{ChatMessage, Completion, Role};
+pub use registry::{credentials_available, provider_is_known, split_model, Transport};
+
+/// The default Anthropic model id (`claude-opus-4-8`) — the recommended judge /
+/// candidate model when a caller doesn't specify one.
+pub const DEFAULT_ANTHROPIC_MODEL: &str = anthropic::DEFAULT_MODEL;

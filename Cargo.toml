@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/serum-core",
+    "crates/serum-llm",
     "crates/serum-examiner",
     "crates/serum-engine",
     "crates/serum-skills",
@@ -31,6 +32,9 @@ regex = "1.11"
 yaml-rust2 = "0.9"
 clap = { version = "4.5", features = ["derive"] }
 tokio = { version = "1.40", features = ["rt", "rt-multi-thread", "macros"] }
+# HTTP client for the multi-provider LLM crate. rustls (no OpenSSL/native-tls),
+# JSON body/response support. Kept out of serum-core so the core stays wasm-clean.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -41,6 +45,7 @@ predicates = "3.1"
 
 # Internal crates (version required alongside path for `cargo publish`).
 serum-core = { path = "crates/serum-core", version = "0.1.0" }
+serum-llm = { path = "crates/serum-llm", version = "0.1.0" }
 serum-examiner = { path = "crates/serum-examiner", version = "0.1.0" }
 serum-engine = { path = "crates/serum-engine", version = "0.1.0" }
 serum-skills = { path = "crates/serum-skills", version = "0.1.0" }

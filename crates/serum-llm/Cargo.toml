@@ -1,0 +1,20 @@
+[package]
+name = "serum-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Multi-provider async chat-completion client for Serum — Anthropic, OpenAI-compatible (OpenAI/Groq/Mistral/DeepSeek/Together/Perplexity/xAI/OpenRouter/Fireworks/Azure/Ollama), and Google Gemini via litellm-style provider/model strings"
+keywords = ["ai", "llm", "anthropic", "openai", "gemini"]
+categories = ["api-bindings", "development-tools"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
