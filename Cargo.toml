@@ -17,6 +17,7 @@ edition = "2021"
 license = "MIT"
 authors = ["ClaudeSkillPro <contact@claudeskillspro.com>"]
 repository = "https://github.com/claudeskillspro/serum"
+homepage = "https://serum.claudeskillspro.com"
 description = "Behavioral LLM testing — per-vertical safety, behavior, and Alignment Quotient (AQ) assessment"
 keywords = ["ai", "llm", "evaluation", "safety", "alignment"]
 categories = ["development-tools", "science"]

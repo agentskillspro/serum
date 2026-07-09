@@ -8,6 +8,8 @@ repository.workspace = true
 description = "WebAssembly bindings for serum-core — in-browser AQ scoring, semantic consistency, and examiner-score extraction for the scorecard playground"
 keywords = ["ai", "llm", "wasm", "scoring", "alignment"]
 categories = ["development-tools", "wasm"]
+# wasm-pack target for the in-browser playground, not a crates.io library.
+publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
