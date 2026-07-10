@@ -133,7 +133,9 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         name: "ollama",
         transport: Transport::OpenAiCompat,
         base_url: BaseUrl::EnvOr("OLLAMA_API_BASE", "http://localhost:11434"),
-        api_key_envs: &[],
+        // Ollama Cloud (https://ollama.com) needs `Authorization: Bearer`; when
+        // OLLAMA_API_KEY is set it is sent, otherwise keyless localhost still works.
+        api_key_envs: &["OLLAMA_API_KEY"],
         key_optional: true,
     },
     // --- Google Gemini native --------------------------------------------

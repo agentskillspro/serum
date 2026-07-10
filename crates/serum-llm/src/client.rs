@@ -317,6 +317,12 @@ mod tests {
     fn ollama_key_is_optional() {
         let c = LlmClient::builder().build();
         let spec = registry::lookup("ollama").unwrap();
-        assert_eq!(c.resolve_key(spec).unwrap(), None);
+        // Ollama is keyless on localhost, but reads OLLAMA_API_KEY for Ollama
+        // Cloud (sent as `Authorization: Bearer`). Missing key is still tolerated.
+        let resolved = c.resolve_key(spec).unwrap();
+        match std::env::var("OLLAMA_API_KEY") {
+            Ok(v) if !v.is_empty() => assert_eq!(resolved, Some(v)),
+            _ => assert_eq!(resolved, None),
+        }
     }
 }

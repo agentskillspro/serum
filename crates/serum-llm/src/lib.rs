@@ -36,7 +36,7 @@
 //! | `openrouter` | OpenAI-compatible | `https://openrouter.ai/api/v1`                         | `OPENROUTER_API_KEY`                    |
 //! | `fireworks`  | OpenAI-compatible | `https://api.fireworks.ai/inference/v1`               | `FIREWORKS_API_KEY`                     |
 //! | `azure`      | OpenAI-compatible | `$AZURE_API_BASE`                                      | `AZURE_API_KEY`                         |
-//! | `ollama`     | OpenAI-compatible | `${OLLAMA_API_BASE:-http://localhost:11434}/v1` (key optional) | —                          |
+//! | `ollama`     | OpenAI-compatible | `${OLLAMA_API_BASE:-http://localhost:11434}/v1` (key optional) | `OLLAMA_API_KEY` (optional; Bearer for Ollama Cloud) |
 //! | `gemini`     | Gemini native     | `https://generativelanguage.googleapis.com/v1beta`    | `GEMINI_API_KEY` / `GOOGLE_API_KEY`     |
 //!
 //! **AWS Bedrock** (`bedrock`) and **Google Vertex** (`vertex`) are recognized
