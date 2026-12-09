@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of the optional account commands against a LOCAL
-# AgentSkillsPro API (the api-agentskillspro-com repo) running in dev mode, so magic
+# AgentSkillsPro API (agentskillspro/api-agentskillspro-com) running in dev mode, so magic
 # sign-in links are printed to its log. Exercises the real device-code login,
 # whoami, publish (live accepted, mock refused, tampered refused), the public
 # leaderboard and logout. Never point this at production.
