@@ -236,8 +236,8 @@ fn decode_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
         _ => None,
     };
     let mut out = [0u8; N];
-    for (i, pair) in s.chunks_exact(2).enumerate() {
-        out[i] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = (nibble(s[2 * i])? << 4) | nibble(s[2 * i + 1])?;
     }
     Some(out)
 }
