@@ -159,7 +159,7 @@ covers each attack, what serum does about it, and the known gaps. What's next is
 ## Optional: AgentSkillsPro account
 
 Serum never needs an account. If you use [AgentSkillsPro](https://www.agentskillspro.com),
-`serum login` (or `CSP_API_KEY` in CI) lets you `serum publish` signed scorecards to your
+`serum login` (or `ASP_API_KEY` in CI) lets you `serum publish` signed scorecards to your
 workspace, and `serum leaderboard <vertical>` shows public results. These are the only commands
 that talk to AgentSkillsPro, and you can build without them: `cargo install serum-cli --no-default-features`.
 
@@ -187,4 +187,4 @@ Serum is part of the AgentSkillsPro open-source family: [pruf](https://pruf.agen
 **serum** (which model should run it?). Docs and an in-browser playground are at
 **[serum.agentskillspro.com](https://serum.agentskillspro.com)**.
 
-MIT © ClaudeSkillPro
+MIT © AgentSkillsPro

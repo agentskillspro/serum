@@ -31,4 +31,4 @@ Docs, playground and the full README: **https://serum.agentskillspro.com** · ht
 
 Set `SERUM_BINARY=/path/to/serum` to use a locally built binary instead of the bundled one.
 
-MIT © ClaudeSkillPro
+MIT © AgentSkillsPro

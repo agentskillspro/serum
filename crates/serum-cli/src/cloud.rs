@@ -4,10 +4,10 @@
 //! Nothing here runs unless one of those commands is invoked; every other
 //! serum command works without an account. Credentials live in the shared
 //! AgentSkillsPro config (`<config dir>/agentskillspro/config.toml`, written
-//! 0600). A login made by the older `claudeskillspro` CLI
-//! (`<config dir>/claudeskillspro/config.toml`) is picked up too, so signing in
-//! once works for both. Only the `token` and `workspace_id` keys are touched;
-//! anything else in that file is preserved.
+//! 0600). Only the `token` and `workspace_id` keys are touched; anything else
+//! in that file is preserved.
+//!
+//! Environment: `ASP_API_URL`, `ASP_API_KEY` and `ASP_CONFIG_DIR`.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -16,37 +16,31 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// The production API. Overridable with `CSP_API_URL`.
+/// The production API. Overridable with `ASP_API_URL`.
 pub const DEFAULT_API_URL: &str = "https://api.agentskillspro.com";
 
+/// Read an environment variable; empty values count as unset.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
 pub fn api_url() -> String {
-    std::env::var("CSP_API_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
+    env_var("ASP_API_URL")
         .unwrap_or_else(|| DEFAULT_API_URL.to_string())
         .trim_end_matches('/')
         .to_string()
 }
 
-/// Config directory names, newest first. The first one that already holds a
-/// config file is used; new logins go to the first.
-const CONFIG_DIRS: &[&str] = &["agentskillspro", "claudeskillspro"];
+/// Config directory name under the platform config dir.
+const CONFIG_DIR: &str = "agentskillspro";
 
 fn config_path() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("CSP_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = env_var("ASP_CONFIG_DIR") {
         return Ok(PathBuf::from(dir).join("config.toml"));
     }
     let base =
         dirs::config_dir().context("cannot find a config directory to store credentials in")?;
-    let candidates: Vec<PathBuf> = CONFIG_DIRS
-        .iter()
-        .map(|d| base.join(d).join("config.toml"))
-        .collect();
-    Ok(candidates
-        .iter()
-        .find(|p| p.exists())
-        .unwrap_or(&candidates[0])
-        .clone())
+    Ok(base.join(CONFIG_DIR).join("config.toml"))
 }
 
 fn load_table() -> Result<toml::Table> {
@@ -65,12 +59,10 @@ fn save_table(t: &toml::Table) -> Result<()> {
     crate::signing::write_private(&p, &body)
 }
 
-/// The bearer token: `CSP_API_KEY`, then the shared config file.
+/// The bearer token: `ASP_API_KEY`, then the shared config file.
 pub fn token() -> Result<Option<String>> {
-    if let Ok(k) = std::env::var("CSP_API_KEY") {
-        if !k.trim().is_empty() {
-            return Ok(Some(k.trim().to_string()));
-        }
+    if let Some(k) = env_var("ASP_API_KEY") {
+        return Ok(Some(k.trim().to_string()));
     }
     Ok(load_table()?
         .get("token")
@@ -111,7 +103,7 @@ async fn decode(resp: reqwest::Response, what: &str) -> Result<Value> {
 }
 
 fn require_token() -> Result<String> {
-    token()?.ok_or_else(|| anyhow!("not signed in — run `serum login` (or set CSP_API_KEY)"))
+    token()?.ok_or_else(|| anyhow!("not signed in — run `serum login` (or set ASP_API_KEY)"))
 }
 
 async fn session(token: &str) -> Result<Value> {

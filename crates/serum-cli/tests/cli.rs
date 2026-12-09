@@ -33,10 +33,10 @@ impl Env {
         }
         c.env("HOME", self.dir.path())
             .env("SERUM_CONFIG_DIR", self.path("serum-config"))
-            .env("CSP_CONFIG_DIR", self.path("csp-config"))
+            .env("ASP_CONFIG_DIR", self.path("asp-config"))
             .env("OLLAMA_API_BASE", "http://127.0.0.1:9")
             .env("SERUM_REGISTRY_URL", "http://127.0.0.1:9")
-            .env("CSP_API_URL", "http://127.0.0.1:9")
+            .env("ASP_API_URL", "http://127.0.0.1:9")
             .env("NO_COLOR", "1")
             .current_dir(self.dir.path());
         c
@@ -759,7 +759,7 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/auth/session"))
-        .and(header("authorization", "Bearer cspk_test"))
+        .and(header("authorization", "Bearer aspk_test"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "workspace_id": "ws_123", "email": "dev@example.com", "principal": "api_key"
         })))
@@ -767,7 +767,7 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
         .await;
     Mock::given(method("POST"))
         .and(path("/v1/serum/scorecards"))
-        .and(header("authorization", "Bearer cspk_test"))
+        .and(header("authorization", "Bearer aspk_test"))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
             "id": "sc_1", "url": "https://example.test/sc_1"
         })))
@@ -789,19 +789,19 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
     tokio::task::block_in_place(|| {
         let run = |args: &[&str]| {
             let mut c = e.serum();
-            c.args(args).env("CSP_API_URL", &uri);
+            c.args(args).env("ASP_API_URL", &uri);
             c
         };
         run(&["whoami"])
             .assert()
             .success()
             .stdout(predicate::str::contains("Not signed in"));
-        run(&["login", "--with-key", "cspk_test"])
+        run(&["login", "--with-key", "aspk_test"])
             .assert()
             .success()
             .stdout(predicate::str::contains("ws_123"));
-        let cfg = std::fs::read_to_string(e.path("csp-config/config.toml")).unwrap();
-        assert!(cfg.contains("cspk_test"));
+        let cfg = std::fs::read_to_string(e.path("asp-config/config.toml")).unwrap();
+        assert!(cfg.contains("aspk_test"));
         run(&["whoami"])
             .assert()
             .success()
@@ -830,7 +830,7 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
             .stdout(predicate::str::contains("illustrative"));
 
         run(&["logout"]).assert().success();
-        assert!(!e.path("csp-config/config.toml").exists());
+        assert!(!e.path("asp-config/config.toml").exists());
         run(&["publish", "card.json"])
             .assert()
             .failure()
@@ -871,13 +871,13 @@ async fn device_code_login_flow() {
     Mock::given(method("POST"))
         .and(path("/v1/auth/device/poll"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "status": "granted", "token": "cspk_device", "token_type": "bearer", "workspace_id": "ws_dev"
+            "status": "granted", "token": "aspk_device", "token_type": "bearer", "workspace_id": "ws_dev"
         })))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/v1/auth/session"))
-        .and(header("authorization", "Bearer cspk_device"))
+        .and(header("authorization", "Bearer aspk_device"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"workspace_id": "ws_dev"})),
         )
@@ -890,7 +890,7 @@ async fn device_code_login_flow() {
     tokio::task::block_in_place(|| {
         e.serum()
             .arg("login")
-            .env("CSP_API_URL", &uri)
+            .env("ASP_API_URL", &uri)
             .assert()
             .success()
             .stdout(predicate::str::contains("Code:  WXYZ-1234"))
@@ -898,10 +898,10 @@ async fn device_code_login_flow() {
                 "https://console.test/device?code=WXYZ-1234",
             ))
             .stdout(predicate::str::contains("Signed in to workspace ws_dev"));
-        let cfg_path = e.path("csp-config/config.toml");
+        let cfg_path = e.path("asp-config/config.toml");
         assert!(std::fs::read_to_string(&cfg_path)
             .unwrap()
-            .contains("cspk_device"));
+            .contains("aspk_device"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -910,7 +910,7 @@ async fn device_code_login_flow() {
         }
         e.serum()
             .arg("whoami")
-            .env("CSP_API_URL", &uri)
+            .env("ASP_API_URL", &uri)
             .assert()
             .success()
             .stdout(predicate::str::contains("ws_dev"));
@@ -945,11 +945,11 @@ async fn device_code_login_denied_and_expired() {
         tokio::task::block_in_place(|| {
             e.serum()
                 .arg("login")
-                .env("CSP_API_URL", &uri)
+                .env("ASP_API_URL", &uri)
                 .assert()
                 .failure()
                 .stderr(predicate::str::contains(expected));
-            assert!(!e.path("csp-config/config.toml").exists());
+            assert!(!e.path("asp-config/config.toml").exists());
         });
     }
 }
@@ -958,40 +958,73 @@ async fn device_code_login_denied_and_expired() {
 #[test]
 fn logout_preserves_other_settings_of_the_shared_config() {
     let env = Env::new();
-    std::fs::create_dir_all(env.path("csp-config")).unwrap();
+    std::fs::create_dir_all(env.path("asp-config")).unwrap();
     env.write(
-        "csp-config/config.toml",
-        "token = \"cspk_x\"\nworkspace_id = \"ws\"\n\n[profiles.onprem]\nurl = \"https://kungfu.local\"\n",
+        "asp-config/config.toml",
+        "token = \"aspk_x\"\nworkspace_id = \"ws\"\n\n[profiles.onprem]\nurl = \"https://kungfu.local\"\n",
     );
     env.serum().arg("logout").assert().success();
-    let cfg = std::fs::read_to_string(env.path("csp-config/config.toml")).unwrap();
-    assert!(!cfg.contains("cspk_x"));
+    let cfg = std::fs::read_to_string(env.path("asp-config/config.toml")).unwrap();
+    assert!(!cfg.contains("aspk_x"));
     assert!(cfg.contains("kungfu.local"));
 }
 
-/// A login written by the older `claudeskillspro` CLI is still found, and new
-/// logins go to the `agentskillspro` directory.
+/// Without `ASP_CONFIG_DIR`, the shared config lives in
+/// `<config dir>/agentskillspro/config.toml`.
 #[cfg(all(feature = "cloud", target_os = "linux"))]
 #[test]
-fn legacy_claudeskillspro_config_is_honoured() {
+fn default_config_dir_is_agentskillspro() {
     let env = Env::new();
     let xdg = env.path("xdg");
-    std::fs::create_dir_all(xdg.join("claudeskillspro")).unwrap();
+    let dir = xdg.join("agentskillspro");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        xdg.join("claudeskillspro/config.toml"),
-        "token = \"cspk_legacy\"\n[profiles.onprem]\nurl = \"https://k.local\"\n",
+        dir.join("config.toml"),
+        "token = \"aspk_x\"\n[profiles.onprem]\nurl = \"https://k.local\"\n",
     )
     .unwrap();
     env.serum()
-        .env_remove("CSP_CONFIG_DIR")
+        .env_remove("ASP_CONFIG_DIR")
         .env("XDG_CONFIG_HOME", &xdg)
         .arg("logout")
         .assert()
-        .success();
-    let legacy = std::fs::read_to_string(xdg.join("claudeskillspro/config.toml")).unwrap();
-    assert!(!legacy.contains("cspk_legacy"), "{legacy}");
-    assert!(legacy.contains("k.local"));
-    assert!(!xdg.join("agentskillspro").exists());
+        .success()
+        .stdout(predicate::str::contains("Signed out"));
+    let cfg = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(!cfg.contains("aspk_x"), "{cfg}");
+    assert!(cfg.contains("k.local"));
+}
+
+/// `ASP_API_KEY` is used as the bearer token without a stored login.
+#[cfg(feature = "cloud")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asp_api_key_env_is_used() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/session"))
+        .and(header("authorization", "Bearer aspk_env"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"workspace_id": "ws_env"})),
+        )
+        .mount(&server)
+        .await;
+
+    let env = Env::new();
+    let uri = server.uri();
+    let e = &env;
+    tokio::task::block_in_place(|| {
+        e.serum()
+            .arg("whoami")
+            .env("ASP_API_URL", &uri)
+            .env("ASP_API_KEY", "aspk_env")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("ws_env"));
+        assert!(!e.path("asp-config/config.toml").exists());
+    });
 }
 
 #[test]

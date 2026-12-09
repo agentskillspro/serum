@@ -182,7 +182,7 @@ enum Commands {
     /// Sign in to AgentSkillsPro (optional; only needed for `publish`).
     #[cfg(feature = "cloud")]
     Login {
-        /// Use an API key instead of the browser flow (for CI).
+        /// Use an API key (`aspk_…`) instead of the browser flow (for CI).
         #[arg(long, value_name = "KEY")]
         with_key: Option<String>,
     },
