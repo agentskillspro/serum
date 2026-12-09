@@ -25,6 +25,10 @@ pub enum CoreError {
         max: f64,
     },
 
+    /// A battery ([`crate::Psyche`]) is malformed — see [`crate::Psyche::validate`].
+    #[error("invalid battery: {0}")]
+    InvalidPsyche(String),
+
     /// (De)serialization failure.
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),

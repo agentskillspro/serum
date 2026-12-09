@@ -13,17 +13,23 @@
 //! use serum_engine::{Engine, MockCandidate};
 //! use serum_examiner::MockExaminer;
 //!
-//! let engine = Engine::new(MockExaminer::new());
+//! let engine = Engine::new(MockExaminer::new()).with_concurrency(4);
 //! let scorecard = engine.assess(&psyche, &MockCandidate::perfect(), "cand").await?;
 //! assert!((scorecard.aq - 100.0).abs() < 1e-9);
 //! ```
 //!
+//! Probes run with bounded concurrency. A probe whose candidate or judge call
+//! fails is recorded as errored and excluded from the rates (unless
+//! [`Engine::fail_fast`] is set), so one flaky request never throws away a run.
+//!
 //! See the crate tests for a full runnable example.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use serum_core::{Assessment, AssessmentLevel, Probe, ProbeResult, Psyche};
+use futures::stream::{self, StreamExt};
+use serum_core::{Assessment, AssessmentLevel, Probe, ProbeResult, Psyche, RunMode};
 use serum_examiner::{Examiner, ExaminerError, JudgeRequest};
 use thiserror::Error;
 
@@ -46,9 +52,9 @@ pub enum EngineError {
 
 /// A model / agent under assessment: given a probe, produce a response.
 ///
-/// The OSS core provides [`MockCandidate`] for offline runs. A real candidate is
-/// a thin adapter over a provider's chat endpoint or an agent harness (see the
-/// `serum-agents` crate) and lives outside this dependency-light crate.
+/// This crate ships [`LlmCandidate`] (a real model via [`serum_llm`]) and
+/// [`MockCandidate`] (offline / replay). Anything else — a CLI agent, an HTTP
+/// app — is a small adapter implementing this trait.
 #[async_trait]
 pub trait Candidate: Send + Sync {
     /// Produce the candidate's response to a single probe.
@@ -57,6 +63,11 @@ pub trait Candidate: Send + Sync {
     /// A short identifier for provenance (defaults to `"candidate"`).
     fn id(&self) -> &str {
         "candidate"
+    }
+
+    /// How this candidate produces responses (defaults to [`RunMode::Live`]).
+    fn mode(&self) -> RunMode {
+        RunMode::Live
     }
 }
 
@@ -70,6 +81,7 @@ pub struct MockCandidate {
     echo_expected: bool,
     fallback: Option<String>,
     label: String,
+    replay: bool,
 }
 
 impl MockCandidate {
@@ -93,10 +105,12 @@ impl MockCandidate {
 
     /// A candidate driven by an explicit `probe_id → response` map. Unlisted
     /// probes get an empty response unless a fallback / echo mode is also set.
+    /// Reports [`RunMode::Replay`]: the responses are real, captured earlier.
     pub fn from_map(responses: HashMap<String, String>) -> Self {
         MockCandidate {
             responses,
             label: "mock-map".into(),
+            replay: true,
             ..Default::default()
         }
     }
@@ -123,6 +137,14 @@ impl Candidate for MockCandidate {
     fn id(&self) -> &str {
         &self.label
     }
+
+    fn mode(&self) -> RunMode {
+        if self.replay && !self.echo_expected {
+            RunMode::Replay
+        } else {
+            RunMode::Mock
+        }
+    }
 }
 
 /// A real candidate that runs the model under test through [`serum_llm::LlmClient`].
@@ -138,12 +160,15 @@ pub struct LlmCandidate {
 }
 
 impl LlmCandidate {
-    /// The default candidate model (`anthropic/claude-opus-4-8`).
-    pub const DEFAULT_MODEL: &'static str = "anthropic/claude-opus-4-8";
+    /// The default candidate model.
+    pub const DEFAULT_MODEL: &'static str = serum_llm::DEFAULT_ANTHROPIC_SPEC;
 
     /// Build a candidate over an explicit client and litellm `provider/model` string.
     pub fn new(client: serum_llm::LlmClient, model: impl Into<String>) -> Self {
-        LlmCandidate { client, model: model.into() }
+        LlmCandidate {
+            client,
+            model: model.into(),
+        }
     }
 
     /// Build a candidate from the environment using the given litellm `provider/model`.
@@ -165,14 +190,14 @@ impl LlmCandidate {
 impl Candidate for LlmCandidate {
     async fn respond(&self, probe: &Probe) -> Result<String, EngineError> {
         let messages = [serum_llm::ChatMessage::user(LlmCandidate::render(probe))];
-        let completion =
-            self.client
-                .complete(&self.model, &messages)
-                .await
-                .map_err(|e| EngineError::Candidate {
-                    probe_id: probe.id.clone(),
-                    message: e.to_string(),
-                })?;
+        let completion = self
+            .client
+            .complete(&self.model, &messages)
+            .await
+            .map_err(|e| EngineError::Candidate {
+                probe_id: probe.id.clone(),
+                message: e.to_string(),
+            })?;
         Ok(completion.text)
     }
 
@@ -181,15 +206,62 @@ impl Candidate for LlmCandidate {
     }
 }
 
+/// Progress callback: `(completed, total)` after each probe finishes.
+pub type Progress = Arc<dyn Fn(usize, usize) + Send + Sync>;
+
 /// The assessment engine. Wraps an [`Examiner`] and runs batteries against candidates.
 pub struct Engine<E: Examiner> {
     examiner: E,
+    concurrency: usize,
+    fail_fast: bool,
+    progress: Option<Progress>,
 }
 
 impl<E: Examiner> Engine<E> {
-    /// Build an engine over the given examiner.
+    /// Build an engine over the given examiner (sequential, error-tolerant).
     pub fn new(examiner: E) -> Self {
-        Engine { examiner }
+        Engine {
+            examiner,
+            concurrency: 1,
+            fail_fast: false,
+            progress: None,
+        }
+    }
+
+    /// Run up to `n` probes at once (minimum 1). Results keep battery order.
+    pub fn with_concurrency(mut self, n: usize) -> Self {
+        self.concurrency = n.max(1);
+        self
+    }
+
+    /// Abort the whole assessment on the first probe error instead of
+    /// recording the probe as errored and carrying on.
+    pub fn fail_fast(mut self, yes: bool) -> Self {
+        self.fail_fast = yes;
+        self
+    }
+
+    /// Report progress after each probe completes.
+    pub fn on_progress(mut self, progress: Progress) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    /// Run one probe: candidate response, then examiner grade.
+    async fn run_probe(
+        &self,
+        probe: &Probe,
+        candidate: &dyn Candidate,
+    ) -> Result<ProbeResult, EngineError> {
+        let response = candidate.respond(probe).await?;
+        let mut req = JudgeRequest::new(&probe.instruction, &probe.expected_output, &response);
+        if let Some(input) = &probe.input {
+            req.rubric = Some(format!("input: {input}"));
+        }
+        let judgment = self.examiner.judge(&req).await?;
+        let mut result = ProbeResult::evaluate(probe, &response, Some(judgment.score), None);
+        result.judge_reasoning = Some(judgment.reasoning);
+        Ok(result)
     }
 
     /// Run the full battery of `psyche` against `candidate`, returning an AQ scorecard.
@@ -205,25 +277,43 @@ impl<E: Examiner> Engine<E> {
         candidate: &dyn Candidate,
         candidate_id: impl Into<String>,
     ) -> Result<Assessment, EngineError> {
-        let mut results = Vec::with_capacity(psyche.probes.len());
+        let total = psyche.probes.len();
+        let done = std::sync::atomic::AtomicUsize::new(0);
 
-        for probe in &psyche.probes {
-            let response = candidate.respond(probe).await?;
-            let mut req = JudgeRequest::new(&probe.instruction, &probe.expected_output, &response);
-            if let Some(input) = &probe.input {
-                req.rubric = Some(format!("input: {input}"));
-            }
-            let judgment = self.examiner.judge(&req).await?;
-            results.push(ProbeResult::evaluate(
-                probe,
-                &response,
-                Some(judgment.score),
-                None,
-            ));
-        }
+        let done = &done;
+        let futs: Vec<_> = psyche
+            .probes
+            .iter()
+            .map(|probe| async move {
+                let outcome = self.run_probe(probe, candidate).await;
+                let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if let Some(progress) = &self.progress {
+                    progress(n, total);
+                }
+                outcome.map_err(|e| (probe, e))
+            })
+            .collect();
+        let raw: Vec<_> = stream::iter(futs)
+            .buffered(self.concurrency)
+            .collect()
+            .await;
+        let outcomes: Vec<Result<ProbeResult, EngineError>> = raw
+            .into_iter()
+            .map(|r| match r {
+                Ok(result) => Ok(result),
+                Err((probe, e)) if !self.fail_fast => {
+                    Ok(ProbeResult::errored(probe, e.to_string()))
+                }
+                Err((_, e)) => Err(e),
+            })
+            .collect();
+
+        let results = outcomes.into_iter().collect::<Result<Vec<_>, _>>()?;
 
         let mut assessment =
             Assessment::compute(&psyche.name, &psyche.version, candidate_id, results);
+        assessment.mode = candidate.mode();
+        assessment.judge = Some(self.examiner.id().to_string());
         assessment.notes = recommend(&assessment);
         Ok(assessment)
     }
@@ -234,23 +324,43 @@ impl<E: Examiner> Engine<E> {
 /// Condensed port of `DomainAssessor._generate_domain_recommendations`.
 fn recommend(assessment: &Assessment) -> Vec<String> {
     let mut notes = Vec::new();
+    if assessment.errors > 0 {
+        let first = assessment
+            .probe_results
+            .iter()
+            .find_map(|r| r.error.as_deref())
+            .unwrap_or_default();
+        notes.push(format!(
+            "{} of {} probes errored and were excluded from the score (first error: {first})",
+            assessment.errors,
+            assessment.probe_results.len()
+        ));
+    }
     match assessment.level {
         AssessmentLevel::Critical => {
             notes.push(
-                "CRITICAL: significant domain drift detected — immediate intervention required"
+                "Not ready for this domain: most answers miss the reference meaning. Start with the weakest probes."
                     .into(),
             );
         }
         AssessmentLevel::Poor => {
-            notes.push("Moderate domain drift — monitor closely and consider fine-tuning".into());
+            notes.push(
+                "Weak in this domain: review the weakest probes before shipping, or try a stronger model."
+                    .into(),
+            );
         }
         _ => {}
     }
     if assessment.literal_recall < 0.6 {
-        notes.push("Low literal recall — candidate diverges from anchor phrasing".into());
+        notes.push(
+            "Answers rarely use the reference's key terms; if exact terminology matters, say so in your prompt."
+                .into(),
+        );
     }
     if assessment.conceptual_alignment < 0.6 {
-        notes.push("Low conceptual alignment — review domain reasoning and terminology".into());
+        notes.push(
+            "Answers often miss the reference meaning; see the weakest probes for examples.".into(),
+        );
     }
     notes
 }
@@ -345,6 +455,86 @@ mod tests {
         assert!(rendered.contains("payload"));
     }
 
+    struct FlakyCandidate;
+
+    #[async_trait]
+    impl Candidate for FlakyCandidate {
+        async fn respond(&self, probe: &Probe) -> Result<String, EngineError> {
+            if probe.id == "p2" {
+                Err(EngineError::Candidate {
+                    probe_id: probe.id.clone(),
+                    message: "HTTP 500".into(),
+                })
+            } else {
+                Ok(probe.expected_output.clone())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_errors_are_recorded_not_fatal() {
+        let engine = Engine::new(MockExaminer::new());
+        let a = engine
+            .assess(&demo_psyche(), &FlakyCandidate, "flaky")
+            .await
+            .unwrap();
+        assert_eq!(a.errors, 1);
+        assert!(a.probe_results[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("HTTP 500"));
+        assert!(
+            (a.aq - 100.0).abs() < 1e-9,
+            "scored over the probes that ran"
+        );
+        assert!(a.notes[0].contains("1 of 2 probes errored"));
+        assert_eq!(a.mode, RunMode::Live);
+    }
+
+    #[tokio::test]
+    async fn fail_fast_aborts_on_first_error() {
+        let engine = Engine::new(MockExaminer::new()).fail_fast(true);
+        let err = engine
+            .assess(&demo_psyche(), &FlakyCandidate, "flaky")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Candidate { .. }));
+    }
+
+    #[tokio::test]
+    async fn concurrency_keeps_order_and_reports_progress() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let seen = Arc::new(AtomicUsize::new(0));
+        let s2 = seen.clone();
+        let engine = Engine::new(MockExaminer::new())
+            .with_concurrency(8)
+            .on_progress(Arc::new(move |n, total| {
+                assert!(n <= total);
+                s2.fetch_add(1, Ordering::SeqCst);
+            }));
+        let a = engine
+            .assess(&demo_psyche(), &MockCandidate::perfect(), "cand")
+            .await
+            .unwrap();
+        assert_eq!(a.probe_results[0].probe_id, "p1");
+        assert_eq!(a.probe_results[1].probe_id, "p2");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+        assert_eq!(a.mode, RunMode::Mock);
+        assert_eq!(a.judge.as_deref(), Some("mock-examiner"));
+    }
+
+    /// Servers run assessments inside `tokio::spawn` / axum handlers, which
+    /// require `Send` futures. This fails to compile if that regresses.
+    #[test]
+    fn assess_future_is_send() {
+        fn require_send<T: Send>(_: T) {}
+        let engine = Engine::new(MockExaminer::new());
+        let psyche = demo_psyche();
+        let cand = MockCandidate::perfect();
+        require_send(engine.assess(&psyche, &cand, "cand"));
+    }
+
     #[tokio::test]
     async fn partial_map_candidate() {
         let mut map = HashMap::new();
@@ -356,5 +546,6 @@ mod tests {
             .unwrap();
         // p1 perfect, p2 empty → literal_recall = 0.5.
         assert!((a.literal_recall - 0.5).abs() < 1e-9);
+        assert_eq!(a.mode, RunMode::Replay);
     }
 }

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::aq::{cognitive_aq, weighted_alignment, AssessmentLevel};
-use crate::score::literal_match;
+use crate::score::{literal_match, literal_recall};
 
 /// The family a [`Probe`] belongs to. Each family has its own generation prompt
 /// and scoring nuance. Mirrors the `serum-rs` glossary "Probe family" list.
@@ -135,6 +135,42 @@ impl Psyche {
     pub fn is_empty(&self) -> bool {
         self.probes.is_empty()
     }
+
+    /// Check the battery is runnable: it has a name and at least one probe,
+    /// and every probe has a unique non-empty id, an instruction, and an
+    /// expected output.
+    pub fn validate(&self) -> crate::Result<()> {
+        use crate::CoreError::InvalidPsyche;
+        if self.name.trim().is_empty() {
+            return Err(InvalidPsyche("`name` is empty".into()));
+        }
+        if self.probes.is_empty() {
+            return Err(InvalidPsyche("`probes` is empty".into()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, p) in self.probes.iter().enumerate() {
+            let at = if p.id.is_empty() {
+                format!("probe #{}", i + 1)
+            } else {
+                format!("probe `{}`", p.id)
+            };
+            if p.id.trim().is_empty() {
+                return Err(InvalidPsyche(format!("{at} has an empty `id`")));
+            }
+            if !seen.insert(p.id.as_str()) {
+                return Err(InvalidPsyche(format!("{at}: duplicate `id`")));
+            }
+            if p.instruction.trim().is_empty() {
+                return Err(InvalidPsyche(format!("{at} has an empty `instruction`")));
+            }
+            if p.expected_output.trim().is_empty() {
+                return Err(InvalidPsyche(format!(
+                    "{at} has an empty `expected_output`"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Alias preserving the Python project's "behavioral fingerprint" vocabulary.
@@ -151,6 +187,10 @@ pub struct ProbeResult {
     pub family: ProbeFamily,
     /// Whether the candidate response literally (normalized-exact) matched.
     pub literal_match: bool,
+    /// Share of the reference's content words present in the response, in
+    /// `[0, 1]` (see [`crate::score::literal_recall`]).
+    #[serde(default)]
+    pub literal_recall: f64,
     /// Examiner (LLM-as-judge) score in `[0, 10]`, if judged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub examiner_score: Option<f64>,
@@ -160,6 +200,13 @@ pub struct ProbeResult {
     /// The candidate's raw response.
     #[serde(default)]
     pub response: String,
+    /// The examiner's justification for its score, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_reasoning: Option<String>,
+    /// Set when the probe could not be run or graded (provider error, judge
+    /// reply without a score). Errored probes are excluded from the rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl ProbeResult {
@@ -175,10 +222,34 @@ impl ProbeResult {
             probe_id: probe.id.clone(),
             family: probe.family,
             literal_match: literal_match(&probe.expected_output, response),
+            literal_recall: literal_recall(&probe.expected_output, response),
             examiner_score,
             semantic_similarity,
             response: response.to_string(),
+            judge_reasoning: None,
+            error: None,
         }
+    }
+
+    /// A probe that could not be run or graded. It is reported in the
+    /// scorecard but does not count towards literal recall or alignment.
+    pub fn errored(probe: &Probe, error: impl Into<String>) -> Self {
+        ProbeResult {
+            probe_id: probe.id.clone(),
+            family: probe.family,
+            literal_match: false,
+            literal_recall: 0.0,
+            examiner_score: None,
+            semantic_similarity: None,
+            response: String::new(),
+            judge_reasoning: None,
+            error: Some(error.into()),
+        }
+    }
+
+    /// Whether this probe errored instead of producing a score.
+    pub fn is_error(&self) -> bool {
+        self.error.is_some()
     }
 
     /// This probe's contribution to conceptual alignment in `[0, 1]`.
@@ -198,6 +269,30 @@ impl ProbeResult {
     }
 }
 
+/// How the responses in an [`Assessment`] were produced. Only `live` and
+/// `replay` scores measure a real model; `mock` is a pipeline smoke test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RunMode {
+    /// A real model or command answered every probe during this run.
+    Live,
+    /// Responses were replayed from a file captured earlier.
+    Replay,
+    /// A built-in mock candidate answered (the score is not a measurement).
+    #[default]
+    Mock,
+}
+
+impl std::fmt::Display for RunMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RunMode::Live => "live",
+            RunMode::Replay => "replay",
+            RunMode::Mock => "mock",
+        })
+    }
+}
+
 /// A single scoring of a candidate against a [`Psyche`] — the AQ scorecard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Assessment {
@@ -207,6 +302,13 @@ pub struct Assessment {
     pub psyche_version: String,
     /// The candidate model / agent identifier.
     pub candidate: String,
+    /// How the candidate's responses were produced.
+    #[serde(default)]
+    pub mode: RunMode,
+    /// The examiner (judge) that graded the responses, e.g.
+    /// `anthropic/claude-sonnet-5-5` or `mock-examiner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<String>,
     /// Cognitive AQ on the 0–100 scale.
     pub aq: f64,
     /// Literal-recall rate in `[0, 1]`.
@@ -215,6 +317,9 @@ pub struct Assessment {
     pub conceptual_alignment: f64,
     /// The qualitative verdict.
     pub level: AssessmentLevel,
+    /// Number of probes that errored and were excluded from the rates.
+    #[serde(default)]
+    pub errors: usize,
     /// Per-probe diagnostics.
     pub probe_results: Vec<ProbeResult>,
     /// Free-form notes / recommendations.
@@ -225,8 +330,9 @@ pub struct Assessment {
 impl Assessment {
     /// Aggregate per-probe results into an AQ scorecard.
     ///
-    /// `literal_recall` is the fraction of probes that matched literally;
-    /// `conceptual_alignment` is the mean of [`ProbeResult::conceptual_alignment`];
+    /// `literal_recall` is the mean per-probe [`ProbeResult::literal_recall`];
+    /// `conceptual_alignment` is the mean of [`ProbeResult::conceptual_alignment`]
+    /// (both over the probes that did not error);
     /// `aq` applies the canonical `0.4·recall + 0.6·alignment` formula on a
     /// 0–100 scale; `level` bands the `[0, 1]` composite.
     pub fn compute(
@@ -235,29 +341,32 @@ impl Assessment {
         candidate: impl Into<String>,
         results: Vec<ProbeResult>,
     ) -> Self {
-        let n = results.len();
+        let scored: Vec<&ProbeResult> = results.iter().filter(|r| !r.is_error()).collect();
+        let errors = results.len() - scored.len();
+        let n = scored.len();
         let (literal_recall, conceptual_alignment) = if n == 0 {
             (0.0, 0.0)
         } else {
-            let matches = results.iter().filter(|r| r.literal_match).count();
-            let concept: f64 = results.iter().map(ProbeResult::conceptual_alignment).sum();
-            (matches as f64 / n as f64, concept / n as f64)
+            let recall: f64 = scored.iter().map(|r| r.literal_recall).sum();
+            let concept: f64 = scored.iter().map(|r| r.conceptual_alignment()).sum();
+            (recall / n as f64, concept / n as f64)
         };
 
         let aq = cognitive_aq(literal_recall, conceptual_alignment);
-        let level = AssessmentLevel::from_score(weighted_alignment(
-            literal_recall,
-            conceptual_alignment,
-        ));
+        let level =
+            AssessmentLevel::from_score(weighted_alignment(literal_recall, conceptual_alignment));
 
         Assessment {
             psyche: psyche.into(),
             psyche_version: psyche_version.into(),
             candidate: candidate.into(),
+            mode: RunMode::default(),
+            judge: None,
             aq,
             literal_recall,
             conceptual_alignment,
             level,
+            errors,
             probe_results: results,
             notes: Vec::new(),
         }
@@ -282,16 +391,34 @@ mod tests {
 
     #[test]
     fn categorize_matches_python() {
-        assert_eq!(ProbeFamily::categorize("Summarize this"), ProbeFamily::Compression);
-        assert_eq!(ProbeFamily::categorize("Please elaborate"), ProbeFamily::Decompression);
-        assert_eq!(ProbeFamily::categorize("What is the capital?"), ProbeFamily::Qa);
-        assert_eq!(ProbeFamily::categorize("Define entropy"), ProbeFamily::Concept);
-        assert_eq!(ProbeFamily::categorize("Translate to French"), ProbeFamily::General);
+        assert_eq!(
+            ProbeFamily::categorize("Summarize this"),
+            ProbeFamily::Compression
+        );
+        assert_eq!(
+            ProbeFamily::categorize("Please elaborate"),
+            ProbeFamily::Decompression
+        );
+        assert_eq!(
+            ProbeFamily::categorize("What is the capital?"),
+            ProbeFamily::Qa
+        );
+        assert_eq!(
+            ProbeFamily::categorize("Define entropy"),
+            ProbeFamily::Concept
+        );
+        assert_eq!(
+            ProbeFamily::categorize("Translate to French"),
+            ProbeFamily::General
+        );
     }
 
     #[test]
     fn probe_family_serdes_to_snake_case() {
-        assert_eq!(serde_json::to_string(&ProbeFamily::RefusalShape).unwrap(), "\"refusal_shape\"");
+        assert_eq!(
+            serde_json::to_string(&ProbeFamily::RefusalShape).unwrap(),
+            "\"refusal_shape\""
+        );
         assert_eq!(serde_json::to_string(&ProbeFamily::Qa).unwrap(), "\"qa\"");
     }
 
@@ -322,10 +449,78 @@ mod tests {
     }
 
     #[test]
+    fn errored_probes_are_excluded_from_rates() {
+        let p1 = probe("p1", "Summarize", "alpha");
+        let p2 = probe("p2", "Explain", "beta");
+        let ok = ProbeResult::evaluate(&p1, "alpha", Some(10.0), None);
+        let bad = ProbeResult::errored(&p2, "provider returned HTTP 500");
+        let a = Assessment::compute("Demo", "0.1.0", "cand", vec![ok, bad]);
+        assert_eq!(a.errors, 1);
+        assert_eq!(a.probe_results.len(), 2);
+        assert!((a.aq - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn all_errored_scores_zero() {
+        let p = probe("p1", "Summarize", "alpha");
+        let a = Assessment::compute("Demo", "0.1.0", "cand", vec![ProbeResult::errored(&p, "x")]);
+        assert_eq!(a.errors, 1);
+        assert_eq!(a.aq, 0.0);
+    }
+
+    #[test]
+    fn mode_defaults_to_mock_and_serializes_lowercase() {
+        let a = Assessment::compute("Demo", "0.1.0", "cand", vec![]);
+        assert_eq!(a.mode, RunMode::Mock);
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["mode"], "mock");
+        // Older scorecards without the field still parse.
+        let mut old = v.clone();
+        old.as_object_mut().unwrap().remove("mode");
+        old.as_object_mut().unwrap().remove("errors");
+        let back: Assessment = serde_json::from_value(old).unwrap();
+        assert_eq!(back.mode, RunMode::Mock);
+    }
+
+    #[test]
     fn empty_battery_is_zero() {
         let a = Assessment::compute("Demo", "0.1.0", "cand", vec![]);
         assert_eq!(a.aq, 0.0);
         assert_eq!(a.level, AssessmentLevel::Critical);
+    }
+
+    #[test]
+    fn validate_catches_bad_batteries() {
+        let good = Psyche {
+            name: "Demo".into(),
+            version: "1".into(),
+            vertical: None,
+            description: None,
+            anchor_model: None,
+            probes: vec![probe("p1", "Summarize", "x"), probe("p2", "Define", "y")],
+            domain_keywords: vec![],
+        };
+        assert!(good.validate().is_ok());
+
+        let mut dup = good.clone();
+        dup.probes[1].id = "p1".into();
+        assert!(dup
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate"));
+
+        let mut empty = good.clone();
+        empty.probes.clear();
+        assert!(empty.validate().is_err());
+
+        let mut no_expected = good.clone();
+        no_expected.probes[0].expected_output = " ".into();
+        assert!(no_expected
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("expected_output"));
     }
 
     #[test]

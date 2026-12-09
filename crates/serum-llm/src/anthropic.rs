@@ -16,7 +16,7 @@ use crate::error::LlmError;
 use crate::message::{ChatMessage, Completion, Role};
 
 /// The default Anthropic model when the model id is omitted.
-pub const DEFAULT_MODEL: &str = "claude-opus-4-8";
+pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
 /// The `anthropic-version` header value.
 pub const API_VERSION: &str = "2023-06-01";
@@ -27,7 +27,11 @@ pub const API_VERSION: &str = "2023-06-01";
 /// top-level `system` field (Anthropic takes `system` as a field, not a
 /// message). User/assistant messages are passed through in order.
 pub fn build_body(model: &str, messages: &[ChatMessage], max_tokens: u32) -> Value {
-    let model = if model.is_empty() { DEFAULT_MODEL } else { model };
+    let model = if model.is_empty() {
+        DEFAULT_MODEL
+    } else {
+        model
+    };
 
     let system: String = messages
         .iter()
@@ -69,7 +73,10 @@ fn tokens(usage: &Value, key: &str) -> Option<u32> {
 /// `usage.input_tokens` / `usage.output_tokens`. On `stop_reason == "refusal"`
 /// it returns the text if any was produced, else [`LlmError::Refused`].
 pub fn parse_response(requested_model: &str, v: &Value) -> Result<Completion, LlmError> {
-    let err = |m: &str| LlmError::Parse { provider: "anthropic".into(), message: m.into() };
+    let err = |m: &str| LlmError::Parse {
+        provider: "anthropic".into(),
+        message: m.into(),
+    };
 
     let content = v
         .get("content")
@@ -94,10 +101,18 @@ pub fn parse_response(requested_model: &str, v: &Value) -> Result<Completion, Ll
 
     let stop = v.get("stop_reason").and_then(Value::as_str).unwrap_or("");
     if stop == "refusal" && text.is_empty() {
-        return Err(LlmError::Refused { model, reason: "refusal".into() });
+        return Err(LlmError::Refused {
+            model,
+            reason: "refusal".into(),
+        });
     }
 
-    Ok(Completion { text, model, input_tokens, output_tokens })
+    Ok(Completion {
+        text,
+        model,
+        input_tokens,
+        output_tokens,
+    })
 }
 
 #[cfg(test)]
@@ -112,7 +127,7 @@ mod tests {
             ChatMessage::user("hello"),
         ];
         let body = build_body("", &msgs, 512);
-        assert_eq!(body["model"], "claude-opus-4-8");
+        assert_eq!(body["model"], "claude-sonnet-5-5");
         assert_eq!(body["max_tokens"], 512);
         assert_eq!(body["system"], "be terse\n\ngrade strictly");
         // Only the user turn ends up in messages.
@@ -126,7 +141,7 @@ mod tests {
 
     #[test]
     fn body_without_system_omits_field() {
-        let body = build_body("claude-opus-4-8", &[ChatMessage::user("hi")], 16);
+        let body = build_body("claude-sonnet-5-5", &[ChatMessage::user("hi")], 16);
         assert!(body.get("system").is_none());
     }
 
@@ -138,13 +153,13 @@ mod tests {
                 {"type": "thinking", "text": "ignored"},
                 {"type": "text", "text": "world"}
             ],
-            "model": "claude-opus-4-8",
+            "model": "claude-sonnet-5-5",
             "usage": {"input_tokens": 12, "output_tokens": 3},
             "stop_reason": "end_turn"
         });
         let c = parse_response("req", &v).unwrap();
         assert_eq!(c.text, "Hello world");
-        assert_eq!(c.model, "claude-opus-4-8");
+        assert_eq!(c.model, "claude-sonnet-5-5");
         assert_eq!(c.input_tokens, Some(12));
         assert_eq!(c.output_tokens, Some(3));
     }
@@ -172,6 +187,9 @@ mod tests {
     #[test]
     fn parse_missing_content_is_error() {
         let v = serde_json::json!({"usage": {}});
-        assert!(matches!(parse_response("m", &v), Err(LlmError::Parse { .. })));
+        assert!(matches!(
+            parse_response("m", &v),
+            Err(LlmError::Parse { .. })
+        ));
     }
 }

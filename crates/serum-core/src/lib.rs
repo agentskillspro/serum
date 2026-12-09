@@ -1,6 +1,6 @@
 //! # serum-core
 //!
-//! The pure, embeddable, **wasm-able** scoring core for [Serum](https://github.com/claudeskillspro/serum) —
+//! The pure, embeddable, **wasm-able** scoring core for [Serum](https://github.com/agentskillspro/serum) —
 //! behavioral LLM testing with a per-vertical **Alignment Quotient (AQ)**.
 //!
 //! This crate is deliberately free of any network, LLM, or filesystem access so
@@ -44,7 +44,9 @@ pub use aq::{
     CONCEPTUAL_ALIGNMENT_WEIGHT, LITERAL_RECALL_WEIGHT,
 };
 pub use domain::{
-    Assessment, Fingerprint, Probe, ProbeFamily, ProbeResult, Psyche, Skill,
+    Assessment, Fingerprint, Probe, ProbeFamily, ProbeResult, Psyche, RunMode, Skill,
 };
 pub use error::{CoreError, Result};
-pub use score::{cosine_similarity, extract_numeric_score, literal_match, semantic_consistency};
+pub use score::{
+    cosine_similarity, extract_numeric_score, literal_match, literal_recall, semantic_consistency,
+};

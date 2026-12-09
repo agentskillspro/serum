@@ -46,7 +46,9 @@ pub enum SkillError {
 fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
     let rest = content.strip_prefix("---")?;
     // Require the delimiter to be followed by a newline (not `---extra`).
-    let rest = rest.strip_prefix('\n').or_else(|| rest.strip_prefix("\r\n"))?;
+    let rest = rest
+        .strip_prefix('\n')
+        .or_else(|| rest.strip_prefix("\r\n"))?;
     // Find the closing delimiter at the start of a line.
     let mut search_start = 0;
     while let Some(idx) = rest[search_start..].find("---") {
@@ -55,7 +57,10 @@ fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
         if at_line_start {
             let front = &rest[..abs];
             let after = &rest[abs + 3..];
-            let body = after.strip_prefix('\n').or_else(|| after.strip_prefix("\r\n")).unwrap_or(after);
+            let body = after
+                .strip_prefix('\n')
+                .or_else(|| after.strip_prefix("\r\n"))
+                .unwrap_or(after);
             return Some((front, body));
         }
         search_start = abs + 3;

@@ -1,0 +1,29 @@
+[package]
+name = "serum-sign"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/serum-sign"
+readme = "README.md"
+description = "Ed25519-signed, offline-verifiable scorecards for Serum: canonical JSON (RFC 8785) envelopes, key generation, and verification"
+keywords = ["llm", "evaluation", "ed25519", "signature", "scorecard"]
+categories = ["cryptography", "development-tools"]
+
+[features]
+default = ["keygen"]
+# Key generation needs OS randomness. Verification-only builds (e.g. wasm in the
+# browser) turn this off and stay free of `getrandom`.
+keygen = ["dep:getrandom"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+sha2 = "0.10"
+serde_json_canonicalizer = "0.4"
+getrandom = { version = "0.3", optional = true }

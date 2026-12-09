@@ -2,11 +2,14 @@
 name = "serum-skills"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "SKILL.md / skill-bundle handling for Serum — frontmatter parsing and bundle loading for skill-aware assessment"
 keywords = ["ai", "skills", "claude", "skill-md", "parsing"]
+# Not published yet: kept in-tree while the API settles.
+publish = false
 categories = ["development-tools", "parsing"]
 
 [dependencies]

@@ -1,0 +1,169 @@
+//! Provider readiness: which providers can run right now (API key in the
+//! environment, or a local Ollama daemon), and how the CLI picks a default
+//! candidate and judge from them.
+
+use std::time::Duration;
+
+use serum_llm::{registry, Transport};
+
+/// Preference order when picking a provider automatically.
+const PREFERENCE: &[&str] = &[
+    "anthropic",
+    "openai",
+    "gemini",
+    "groq",
+    "mistral",
+    "deepseek",
+    "xai",
+    "openrouter",
+    "together",
+    "fireworks",
+    "perplexity",
+    "azure",
+    "ollama",
+];
+
+/// One provider's status.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Status {
+    pub provider: &'static str,
+    pub ready: bool,
+    /// The model the CLI would use for this provider by default.
+    pub default_model: Option<String>,
+    /// How to make it ready (or how it is ready).
+    pub detail: String,
+}
+
+/// The local Ollama endpoint, if a daemon answers within a short timeout:
+/// `(base_url, installed model names)`.
+pub async fn local_ollama() -> Option<(String, Vec<String>)> {
+    let base = std::env::var("OLLAMA_API_BASE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "http://localhost:11434".to_string());
+    let base = base.trim_end_matches('/').to_string();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .ok()?;
+    let mut req = client.get(format!("{base}/api/tags"));
+    if let Some(key) = std::env::var("OLLAMA_API_KEY")
+        .ok()
+        .filter(|k| !k.is_empty())
+    {
+        req = req.bearer_auth(key); // Ollama Cloud
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().await.ok()?;
+    let models = v["models"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| m["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((base, models))
+}
+
+/// Check every implemented provider. Only contacts the network to look for a
+/// local Ollama daemon.
+pub async fn check_all() -> Vec<Status> {
+    let ollama = local_ollama().await;
+    let mut out = Vec::new();
+    for name in PREFERENCE {
+        let Some(spec) = registry::provider(name) else {
+            continue;
+        };
+        if spec.transport == Transport::Unsupported {
+            continue;
+        }
+        let model = format!("{name}/{}", spec.default_model);
+        if *name == "ollama" {
+            match &ollama {
+                Some((base, models)) => {
+                    let pick = models.first().cloned();
+                    let detail = if pick.is_some() {
+                        format!("running at {base} ({} model(s) installed)", models.len())
+                    } else {
+                        format!("running at {base}, but no models pulled — try `ollama pull llama3.2`")
+                    };
+                    out.push(Status {
+                        provider: name,
+                        ready: pick.is_some(),
+                        default_model: pick.map(|m| format!("ollama/{m}")),
+                        detail,
+                    });
+                }
+                None => out.push(Status {
+                    provider: name,
+                    ready: false,
+                    default_model: Some(model.clone()),
+                    detail: "not running locally (start it with `ollama serve`, or set OLLAMA_API_BASE / OLLAMA_API_KEY)".into(),
+                }),
+            }
+            continue;
+        }
+        let ready = serum_llm::credentials_available(&model);
+        let envs = spec.api_key_envs.join(" or ");
+        let detail = if ready {
+            "key found in environment".to_string()
+        } else if *name == "azure" {
+            format!("set {envs} and AZURE_API_BASE")
+        } else {
+            format!("set {envs}")
+        };
+        out.push(Status {
+            provider: name,
+            ready,
+            default_model: Some(model),
+            detail,
+        });
+    }
+    out
+}
+
+/// Whether `model` can run live now: its key is set, or — for `ollama/` —
+/// the configured daemon answers.
+pub async fn is_ready(model: &str) -> bool {
+    if matches!(serum_llm::split_model(model), Some(("ollama", _))) {
+        return local_ollama().await.is_some();
+    }
+    serum_llm::credentials_available(model)
+}
+
+/// The first ready provider's default model, in preference order.
+pub fn first_ready(statuses: &[Status]) -> Option<String> {
+    statuses
+        .iter()
+        .find(|s| s.ready)
+        .and_then(|s| s.default_model.clone())
+}
+
+/// Explain why `model` can't run, for error messages.
+pub fn not_ready_hint(model: &str) -> String {
+    let Some((provider, _)) = serum_llm::split_model(model) else {
+        return format!("`{model}` is not a provider/model string (e.g. openai/gpt-4o-mini)");
+    };
+    match registry::provider(provider) {
+        None => format!(
+            "unknown provider `{provider}`. Known: {}",
+            serum_llm::registry::provider_names().join(", ")
+        ),
+        Some(spec) if spec.transport == Transport::Unsupported => {
+            format!("`{provider}` is planned but not supported yet")
+        }
+        Some(spec) if provider == "ollama" => {
+            let _ = spec;
+            "no Ollama daemon answered (start it with `ollama serve`, or set OLLAMA_API_BASE)"
+                .to_string()
+        }
+        Some(spec) => format!(
+            "no API key for `{provider}` — set {}",
+            spec.api_key_envs.join(" or ")
+        ),
+    }
+}

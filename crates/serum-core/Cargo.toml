@@ -2,9 +2,13 @@
 name = "serum-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/serum-core"
+readme = "README.md"
 description = "Pure, embeddable, wasm-able scoring core for Serum — AQ computation, semantic consistency, and the Psyche/Probe/Skill/Assessment domain types"
 keywords = ["ai", "llm", "evaluation", "scoring", "alignment"]
 categories = ["development-tools", "science"]

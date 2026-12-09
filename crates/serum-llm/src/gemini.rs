@@ -1,7 +1,8 @@
 //! Google Gemini native `generateContent` transport (pure request/response helpers).
 //!
 //! Wire contract:
-//! - `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key=<KEY>`
+//! - `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`
+//!   with the key in the `x-goog-api-key` header (never in the URL)
 //! - body: `{"contents":[{"role":"user|model","parts":[{"text":...}]}], "systemInstruction":{...}}`
 //! - response: `candidates[0].content.parts[*].text` concatenated;
 //!   `usageMetadata.promptTokenCount` / `candidatesTokenCount` for tokens.
@@ -43,8 +44,15 @@ pub fn build_body(messages: &[ChatMessage]) -> Value {
 }
 
 /// Build the request URL for a Gemini model against the given base.
-pub fn build_url(base: &str, model: &str, api_key: &str) -> String {
-    format!("{}/models/{}:generateContent?key={}", base.trim_end_matches('/'), model, api_key)
+///
+/// The API key is deliberately *not* part of the URL; it is sent in the
+/// `x-goog-api-key` header so it cannot leak through error messages.
+pub fn build_url(base: &str, model: &str) -> String {
+    format!(
+        "{}/models/{}:generateContent",
+        base.trim_end_matches('/'),
+        model
+    )
 }
 
 fn tokens(meta: &Value, key: &str) -> Option<u32> {
@@ -53,7 +61,10 @@ fn tokens(meta: &Value, key: &str) -> Option<u32> {
 
 /// Parse a successful Gemini response into a [`Completion`].
 pub fn parse_response(requested_model: &str, v: &Value) -> Result<Completion, LlmError> {
-    let err = |m: &str| LlmError::Parse { provider: "gemini".into(), message: m.into() };
+    let err = |m: &str| LlmError::Parse {
+        provider: "gemini".into(),
+        message: m.into(),
+    };
 
     let parts = v
         .get("candidates")
@@ -79,7 +90,12 @@ pub fn parse_response(requested_model: &str, v: &Value) -> Result<Completion, Ll
     let input_tokens = tokens(&meta, "promptTokenCount");
     let output_tokens = tokens(&meta, "candidatesTokenCount");
 
-    Ok(Completion { text, model, input_tokens, output_tokens })
+    Ok(Completion {
+        text,
+        model,
+        input_tokens,
+        output_tokens,
+    })
 }
 
 #[cfg(test)]
@@ -107,11 +123,10 @@ mod tests {
         let u = build_url(
             "https://generativelanguage.googleapis.com/v1beta",
             "gemini-2.0-flash",
-            "SECRET",
         );
         assert_eq!(
             u,
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=SECRET"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
         );
     }
 
@@ -132,6 +147,9 @@ mod tests {
     #[test]
     fn parse_missing_candidates_errors() {
         let v = serde_json::json!({});
-        assert!(matches!(parse_response("m", &v), Err(LlmError::Parse { .. })));
+        assert!(matches!(
+            parse_response("m", &v),
+            Err(LlmError::Parse { .. })
+        ));
     }
 }

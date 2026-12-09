@@ -46,6 +46,9 @@ pub struct ProviderSpec {
     pub api_key_envs: &'static [&'static str],
     /// Whether a missing API key is tolerated (Ollama — local, key optional).
     pub key_optional: bool,
+    /// A sensible default model id for this provider, used when the CLI picks a
+    /// ready provider automatically. Always overridable with an explicit model.
+    pub default_model: &'static str,
 }
 
 /// The full provider table. One entry per supported provider.
@@ -57,6 +60,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.anthropic.com"),
         api_key_envs: &["ANTHROPIC_API_KEY"],
         key_optional: false,
+        default_model: "claude-sonnet-5-5",
     },
     // --- OpenAI-compatible ------------------------------------------------
     ProviderSpec {
@@ -65,6 +69,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.openai.com/v1"),
         api_key_envs: &["OPENAI_API_KEY"],
         key_optional: false,
+        default_model: "gpt-4o-mini",
     },
     ProviderSpec {
         name: "groq",
@@ -72,6 +77,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.groq.com/openai/v1"),
         api_key_envs: &["GROQ_API_KEY"],
         key_optional: false,
+        default_model: "llama-3.3-70b-versatile",
     },
     ProviderSpec {
         name: "mistral",
@@ -79,6 +85,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.mistral.ai/v1"),
         api_key_envs: &["MISTRAL_API_KEY"],
         key_optional: false,
+        default_model: "mistral-small-latest",
     },
     ProviderSpec {
         name: "deepseek",
@@ -86,6 +93,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.deepseek.com/v1"),
         api_key_envs: &["DEEPSEEK_API_KEY"],
         key_optional: false,
+        default_model: "deepseek-chat",
     },
     ProviderSpec {
         name: "together",
@@ -93,6 +101,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.together.xyz/v1"),
         api_key_envs: &["TOGETHER_API_KEY", "TOGETHERAI_API_KEY"],
         key_optional: false,
+        default_model: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
     },
     ProviderSpec {
         name: "perplexity",
@@ -100,6 +109,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.perplexity.ai"),
         api_key_envs: &["PERPLEXITYAI_API_KEY"],
         key_optional: false,
+        default_model: "sonar",
     },
     ProviderSpec {
         name: "xai",
@@ -107,6 +117,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.x.ai/v1"),
         api_key_envs: &["XAI_API_KEY"],
         key_optional: false,
+        default_model: "grok-3-mini",
     },
     ProviderSpec {
         name: "openrouter",
@@ -114,6 +125,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://openrouter.ai/api/v1"),
         api_key_envs: &["OPENROUTER_API_KEY"],
         key_optional: false,
+        default_model: "openai/gpt-4o-mini",
     },
     ProviderSpec {
         name: "fireworks",
@@ -121,6 +133,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://api.fireworks.ai/inference/v1"),
         api_key_envs: &["FIREWORKS_API_KEY"],
         key_optional: false,
+        default_model: "accounts/fireworks/models/llama-v3p3-70b-instruct",
     },
     ProviderSpec {
         name: "azure",
@@ -128,6 +141,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::EnvRequired("AZURE_API_BASE"),
         api_key_envs: &["AZURE_API_KEY"],
         key_optional: false,
+        default_model: "gpt-4o-mini",
     },
     ProviderSpec {
         name: "ollama",
@@ -137,6 +151,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         // OLLAMA_API_KEY is set it is sent, otherwise keyless localhost still works.
         api_key_envs: &["OLLAMA_API_KEY"],
         key_optional: true,
+        default_model: "llama3.2",
     },
     // --- Google Gemini native --------------------------------------------
     ProviderSpec {
@@ -145,6 +160,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::Fixed("https://generativelanguage.googleapis.com/v1beta"),
         api_key_envs: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         key_optional: false,
+        default_model: "gemini-2.5-flash",
     },
     // --- Stubbed (heavier auth — future work) ----------------------------
     // TODO(bedrock): AWS Bedrock uses SigV4 request signing; wire it behind a
@@ -155,6 +171,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::None,
         api_key_envs: &[],
         key_optional: true,
+        default_model: "",
     },
     // TODO(vertex): Google Vertex AI uses OAuth2 service-account tokens (ADC);
     // wire it once the google-auth flow is available.
@@ -164,6 +181,7 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         base_url: BaseUrl::None,
         api_key_envs: &[],
         key_optional: true,
+        default_model: "",
     },
 ];
 
@@ -203,19 +221,35 @@ pub fn credentials_available(model: &str) -> bool {
     if spec.transport == Transport::Unsupported {
         return false;
     }
+    let env_set = |e: &&str| std::env::var(e).map(|v| !v.is_empty()).unwrap_or(false);
     if spec.key_optional {
-        return true;
+        // A keyless provider (Ollama) counts as configured only when the user
+        // pointed us at it — a key or an explicit base URL. Reachability of a
+        // default localhost daemon is a network question the caller answers.
+        let base_env = match spec.base_url {
+            BaseUrl::EnvOr(env, _) => Some(env),
+            _ => None,
+        };
+        return spec.api_key_envs.iter().any(env_set) || base_env.is_some_and(|e| env_set(&e));
     }
-    spec.api_key_envs
-        .iter()
-        .any(|e| std::env::var(e).map(|v| !v.is_empty()).unwrap_or(false))
+    spec.api_key_envs.iter().any(env_set)
+}
+
+/// Look up a provider's [`ProviderSpec`] by its litellm name.
+pub fn provider(name: &str) -> Option<&'static ProviderSpec> {
+    lookup(name)
+}
+
+/// All provider specs, in table order.
+pub fn providers() -> &'static [ProviderSpec] {
+    PROVIDERS
 }
 
 /// Split a litellm-style `provider/model` string into `(provider, model)`.
 ///
 /// The first `/` separates the provider from the (possibly slash-containing)
-/// upstream model id, e.g. `openrouter/anthropic/claude-opus-4-8` →
-/// `("openrouter", "anthropic/claude-opus-4-8")`. A bare `provider` with no
+/// upstream model id, e.g. `openrouter/anthropic/claude-sonnet-5-5` →
+/// `("openrouter", "anthropic/claude-sonnet-5-5")`. A bare `provider` with no
 /// slash yields an empty model id (transports may apply a default).
 pub fn split_model(spec: &str) -> Option<(&str, &str)> {
     let spec = spec.trim();
@@ -224,7 +258,7 @@ pub fn split_model(spec: &str) -> Option<(&str, &str)> {
     }
     match spec.split_once('/') {
         Some((provider, model)) if !provider.is_empty() => Some((provider, model)),
-        Some(_) => None, // leading slash, no provider
+        Some(_) => None,          // leading slash, no provider
         None => Some((spec, "")), // bare provider name
     }
 }
@@ -235,15 +269,18 @@ mod tests {
 
     #[test]
     fn split_basic() {
-        assert_eq!(split_model("anthropic/claude-opus-4-8"), Some(("anthropic", "claude-opus-4-8")));
+        assert_eq!(
+            split_model("anthropic/claude-sonnet-5-5"),
+            Some(("anthropic", "claude-sonnet-5-5"))
+        );
         assert_eq!(split_model("openai/gpt-4o"), Some(("openai", "gpt-4o")));
     }
 
     #[test]
     fn split_keeps_slashes_in_model() {
         assert_eq!(
-            split_model("openrouter/anthropic/claude-opus-4-8"),
-            Some(("openrouter", "anthropic/claude-opus-4-8"))
+            split_model("openrouter/anthropic/claude-sonnet-5-5"),
+            Some(("openrouter", "anthropic/claude-sonnet-5-5"))
         );
     }
 
@@ -266,9 +303,15 @@ mod tests {
 
     #[test]
     fn registry_has_all_transports() {
-        assert!(PROVIDERS.iter().any(|p| p.transport == Transport::Anthropic));
-        assert!(PROVIDERS.iter().any(|p| p.transport == Transport::OpenAiCompat));
+        assert!(PROVIDERS
+            .iter()
+            .any(|p| p.transport == Transport::Anthropic));
+        assert!(PROVIDERS
+            .iter()
+            .any(|p| p.transport == Transport::OpenAiCompat));
         assert!(PROVIDERS.iter().any(|p| p.transport == Transport::Gemini));
-        assert!(PROVIDERS.iter().any(|p| p.transport == Transport::Unsupported));
+        assert!(PROVIDERS
+            .iter()
+            .any(|p| p.transport == Transport::Unsupported));
     }
 }

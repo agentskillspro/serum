@@ -199,7 +199,10 @@ mod tests {
 
     #[test]
     fn kind_roundtrips() {
-        assert_eq!("claude".parse::<HarnessKind>().unwrap(), HarnessKind::ClaudeCode);
+        assert_eq!(
+            "claude".parse::<HarnessKind>().unwrap(),
+            HarnessKind::ClaudeCode
+        );
         assert_eq!(HarnessKind::Opencode.to_string(), "opencode");
         assert!("nope".parse::<HarnessKind>().is_err());
     }

@@ -10,7 +10,9 @@ pub enum LlmError {
     UnknownProvider(String),
 
     /// A model string could not be split into `provider/model`.
-    #[error("invalid model string `{0}` — expected `provider/model` (e.g. `anthropic/claude-opus-4-8`)")]
+    #[error(
+        "invalid model string `{0}` — expected `provider/model` (e.g. `anthropic/claude-sonnet-5-5`)"
+    )]
     InvalidModel(String),
 
     /// No API key was found (env var unset and none supplied) for the selected

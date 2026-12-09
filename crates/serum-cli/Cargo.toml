@@ -2,32 +2,47 @@
 name = "serum-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Command-line interface for Serum — behavioral LLM testing and Alignment Quotient (AQ) scoring, offline by default"
-keywords = ["ai", "llm", "evaluation", "cli", "alignment"]
-categories = ["command-line-utilities", "development-tools"]
+homepage.workspace = true
+documentation = "https://serum.agentskillspro.com/docs/"
+description = "Serum CLI: find the right LLM for your domain, gate CI on behavior regressions, and test your own agent, with signed AQ scorecards. Works offline; no account needed."
+keywords = ["llm", "evaluation", "testing", "cli", "benchmark"]
+categories = ["command-line-utilities", "development-tools::testing"]
 readme = "../../README.md"
+include = ["src/**/*", "batteries/*.json", "tests/**/*", "LICENSE"]
 
 [[bin]]
 name = "serum"
 path = "src/main.rs"
+
+[features]
+default = ["cloud"]
+# Optional AgentSkillsPro account commands (login / publish / leaderboard).
+# Nothing in this feature runs unless one of those commands is invoked.
+cloud = ["dep:toml"]
 
 [dependencies]
 serum-core.workspace = true
 serum-llm.workspace = true
 serum-engine.workspace = true
 serum-examiner.workspace = true
-serum-skills.workspace = true
-serum-agents.workspace = true
+serum-sign = { workspace = true, features = ["keygen"] }
 clap.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "time", "net"] }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+dirs = "6"
+toml = { version = "0.9", optional = true }
 
 [dev-dependencies]
 assert_cmd.workspace = true
 predicates.workspace = true
 tempfile.workspace = true
+wiremock.workspace = true
+tokio.workspace = true

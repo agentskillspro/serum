@@ -111,7 +111,10 @@ pub fn extract_numeric_score(text: &str) -> Option<f64> {
 /// Normalize text for literal comparison: lowercase and collapse all runs of
 /// whitespace to single spaces, trimming the ends.
 fn normalize(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Literal (strict) match: `true` when the two strings are equal after
@@ -128,9 +131,71 @@ pub fn literal_match(expected: &str, actual: &str) -> bool {
     normalize(expected) == normalize(actual)
 }
 
+/// Words too common to say anything about whether an answer recalled the
+/// reference. Kept short and English-only on purpose.
+const STOPWORDS: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with", "by",
+    "from", "as", "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these",
+    "those", "which", "who", "whom", "not", "no", "can", "could", "should", "would", "will", "may",
+    "might", "must", "do", "does", "did", "has", "have", "had", "if", "then", "so", "than", "into",
+    "about", "your", "you", "their", "they", "them", "our", "we", "i",
+];
+
+fn content_tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !STOPWORDS.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Literal recall for one answer, in `[0, 1]`: the share of the reference's
+/// distinct content words (stopwords removed, case-insensitive) that appear in
+/// the answer. An exact [`literal_match`] is always `1.0`.
+///
+/// This measures how much of the reference's *wording* the answer reproduces —
+/// a paraphrase that gets the meaning right scores partially here and fully on
+/// conceptual alignment, which carries the heavier weight in AQ.
+///
+/// ```
+/// # use serum_core::score::literal_recall;
+/// assert_eq!(literal_recall("the cat sat", "The cat sat"), 1.0);
+/// assert_eq!(literal_recall("cat sat mat", "a cat on a mat"), 2.0 / 3.0);
+/// assert_eq!(literal_recall("cat", "dog"), 0.0);
+/// ```
+pub fn literal_recall(expected: &str, actual: &str) -> f64 {
+    if literal_match(expected, actual) {
+        return 1.0;
+    }
+    let mut want = content_tokens(expected);
+    want.sort();
+    want.dedup();
+    if want.is_empty() {
+        return 0.0;
+    }
+    let have: std::collections::HashSet<String> = content_tokens(actual).into_iter().collect();
+    let hit = want.iter().filter(|w| have.contains(*w)).count();
+    hit as f64 / want.len() as f64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_recall_partial_and_bounds() {
+        assert_eq!(literal_recall("Alpha beta", "alpha  BETA"), 1.0);
+        assert!(
+            (literal_recall("gross margin rose", "the margin rose sharply") - 2.0 / 3.0).abs()
+                < 1e-9
+        );
+        assert_eq!(literal_recall("x y", ""), 0.0);
+        assert_eq!(
+            literal_recall("the of", "anything"),
+            0.0,
+            "stopword-only reference"
+        );
+    }
 
     #[test]
     fn cosine_identical_is_one() {

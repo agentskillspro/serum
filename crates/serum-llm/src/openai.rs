@@ -6,7 +6,8 @@
 //!
 //! Wire contract:
 //! - `POST {base_url}/chat/completions`, `Authorization: Bearer <key>`
-//! - body: `{"model", "messages":[{role,content}], "max_tokens"}`
+//! - body: `{"model", "messages":[{role,content}], "max_tokens"}` (or
+//!   `max_completion_tokens` for OpenAI / Azure OpenAI)
 //! - response: `choices[0].message.content` + `usage.prompt_tokens` /
 //!   `usage.completion_tokens`.
 
@@ -18,8 +19,15 @@ use crate::message::{ChatMessage, Completion, Role};
 /// Build the JSON request body for an OpenAI-compatible chat completion.
 ///
 /// System/user/assistant messages are all passed through as messages (unlike
-/// Anthropic/Gemini, the system role stays inline).
-pub fn build_body(model: &str, messages: &[ChatMessage], max_tokens: u32) -> Value {
+/// Anthropic/Gemini, the system role stays inline). `max_completion_tokens`
+/// selects the newer OpenAI field name (required by reasoning models) instead
+/// of the legacy `max_tokens` most compatible hosts still expect.
+pub fn build_body(
+    model: &str,
+    messages: &[ChatMessage],
+    max_tokens: u32,
+    max_completion_tokens: bool,
+) -> Value {
     let turns: Vec<Value> = messages
         .iter()
         .map(|m| {
@@ -32,11 +40,17 @@ pub fn build_body(model: &str, messages: &[ChatMessage], max_tokens: u32) -> Val
         })
         .collect();
 
-    json!({
+    let limit_field = if max_completion_tokens {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    let mut body = json!({
         "model": model,
         "messages": turns,
-        "max_tokens": max_tokens,
-    })
+    });
+    body[limit_field] = json!(max_tokens);
+    body
 }
 
 fn tokens(usage: &Value, key: &str) -> Option<u32> {
@@ -45,7 +59,10 @@ fn tokens(usage: &Value, key: &str) -> Option<u32> {
 
 /// Parse a successful OpenAI-compatible response into a [`Completion`].
 pub fn parse_response(requested_model: &str, v: &Value) -> Result<Completion, LlmError> {
-    let err = |m: &str| LlmError::Parse { provider: "openai-compatible".into(), message: m.into() };
+    let err = |m: &str| LlmError::Parse {
+        provider: "openai-compatible".into(),
+        message: m.into(),
+    };
 
     let text = v
         .get("choices")
@@ -67,7 +84,12 @@ pub fn parse_response(requested_model: &str, v: &Value) -> Result<Completion, Ll
     let input_tokens = tokens(&usage, "prompt_tokens");
     let output_tokens = tokens(&usage, "completion_tokens");
 
-    Ok(Completion { text, model, input_tokens, output_tokens })
+    Ok(Completion {
+        text,
+        model,
+        input_tokens,
+        output_tokens,
+    })
 }
 
 #[cfg(test)]
@@ -77,13 +99,21 @@ mod tests {
     #[test]
     fn body_keeps_system_inline() {
         let msgs = vec![ChatMessage::system("sys"), ChatMessage::user("hi")];
-        let body = build_body("gpt-4o", &msgs, 128);
+        let body = build_body("gpt-4o", &msgs, 128, false);
         assert_eq!(body["model"], "gpt-4o");
         assert_eq!(body["max_tokens"], 128);
+        assert!(body.get("max_completion_tokens").is_none());
         let arr = body["messages"].as_array().unwrap();
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["role"], "system");
         assert_eq!(arr[1]["role"], "user");
+    }
+
+    #[test]
+    fn body_uses_max_completion_tokens_when_asked() {
+        let body = build_body("o3", &[ChatMessage::user("hi")], 64, true);
+        assert_eq!(body["max_completion_tokens"], 64);
+        assert!(body.get("max_tokens").is_none());
     }
 
     #[test]
@@ -113,6 +143,9 @@ mod tests {
     #[test]
     fn parse_missing_choices_errors() {
         let v = serde_json::json!({"usage": {}});
-        assert!(matches!(parse_response("m", &v), Err(LlmError::Parse { .. })));
+        assert!(matches!(
+            parse_response("m", &v),
+            Err(LlmError::Parse { .. })
+        ));
     }
 }

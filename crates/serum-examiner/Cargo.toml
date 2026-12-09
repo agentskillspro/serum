@@ -2,10 +2,14 @@
 name = "serum-examiner"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "LLM-as-judge (Examiner) abstraction for Serum — the trait plus a deterministic mock for offline testing"
+homepage.workspace = true
+documentation = "https://docs.rs/serum-examiner"
+readme = "README.md"
+description = "LLM-as-judge (Examiner) for Serum: grade answers with any provider model, or a deterministic mock for offline tests"
 keywords = ["ai", "llm", "evaluation", "judge", "examiner"]
 categories = ["development-tools"]
 

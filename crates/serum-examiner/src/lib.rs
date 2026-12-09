@@ -10,9 +10,8 @@
 //! so batteries can be run and tested offline with no API keys and no network;
 //! and [`LlmExaminer`], a real provider-backed LLM-as-judge built on
 //! [`serum_llm::LlmClient`] that calls the judge model (default
-//! `anthropic/claude-opus-4-8`) and recovers a 0–10 score with
-//! [`serum_core::extract_numeric_score`]. [`stub`] documents the older wiring
-//! contract and remains as a descriptor.
+//! `anthropic/claude-sonnet-5-5`) and recovers a 0–10 score with
+//! [`serum_core::extract_numeric_score`].
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -146,10 +145,7 @@ impl Examiner for MockExaminer {
         let score = (sim * 10.0).max(self.floor).clamp(0.0, 10.0);
         Ok(Judgment {
             score,
-            reasoning: format!(
-                "deterministic lexical overlap {:.2} → {:.1}/10",
-                sim, score
-            ),
+            reasoning: format!("deterministic lexical overlap {:.2} → {:.1}/10", sim, score),
         })
     }
 
@@ -177,7 +173,7 @@ fn map_llm_error(e: serum_llm::LlmError) -> ExaminerError {
 /// It renders the [`JudgeRequest`] into a scoring prompt, asks the judge model
 /// for a 0–10 rating, and recovers the numeric score with
 /// [`serum_core::extract_numeric_score`]. The default judge model is
-/// [`serum_llm::DEFAULT_ANTHROPIC_MODEL`] (`anthropic/claude-opus-4-8`).
+/// [`serum_llm::DEFAULT_ANTHROPIC_MODEL`] (`anthropic/claude-sonnet-5-5`).
 ///
 /// This is the online counterpart to [`MockExaminer`]; the CLI selects it only
 /// when the relevant provider API key is present in the environment.
@@ -188,12 +184,15 @@ pub struct LlmExaminer {
 }
 
 impl LlmExaminer {
-    /// The default judge model (`anthropic/claude-opus-4-8`).
-    pub const DEFAULT_MODEL: &'static str = "anthropic/claude-opus-4-8";
+    /// The default judge model (`anthropic/claude-sonnet-5-5`).
+    pub const DEFAULT_MODEL: &'static str = serum_llm::DEFAULT_ANTHROPIC_SPEC;
 
     /// Build an examiner over an explicit client and litellm `provider/model`.
     pub fn new(client: serum_llm::LlmClient, model: impl Into<String>) -> Self {
-        LlmExaminer { client, model: model.into() }
+        LlmExaminer {
+            client,
+            model: model.into(),
+        }
     }
 
     /// Build an examiner from the environment using the default judge model.
@@ -244,66 +243,14 @@ impl Examiner for LlmExaminer {
             ))
         })?;
 
-        Ok(Judgment { score, reasoning: completion.text })
+        Ok(Judgment {
+            score,
+            reasoning: completion.text,
+        })
     }
 
     fn id(&self) -> &str {
-        "llm-examiner"
-    }
-}
-
-/// Wiring contract for real, provider-backed examiners (future work).
-///
-/// A production examiner (OpenAI, Anthropic, a local Ollama endpoint, …) is a
-/// struct that:
-///
-/// 1. holds provider config (base URL, model id, API key sourced from the
-///    environment) and a versioned judge prompt template,
-/// 2. renders the [`JudgeRequest`] into that template,
-/// 3. calls the provider's chat/completions endpoint (behind an HTTP client that
-///    is *not* a dependency of this OSS crate — it lives in the cloud
-///    `serum-worker`), and
-/// 4. parses the returned text with [`serum_core::extract_numeric_score`] to
-///    recover a 0–10 score, wrapping failures in [`ExaminerError::Parse`].
-///
-/// The type below documents that shape and deliberately returns
-/// [`ExaminerError::Unavailable`] — the OSS build carries no HTTP stack.
-pub mod stub {
-    use super::*;
-
-    /// Placeholder for a network-backed examiner. Always returns
-    /// [`ExaminerError::Unavailable`] in the OSS build.
-    #[derive(Debug, Clone)]
-    pub struct HttpExaminer {
-        /// Provider identifier, e.g. `"anthropic"` or `"openai"`.
-        pub provider: String,
-        /// Judge model id.
-        pub model: String,
-    }
-
-    impl HttpExaminer {
-        /// Construct a stub examiner descriptor.
-        pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
-            HttpExaminer {
-                provider: provider.into(),
-                model: model.into(),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl Examiner for HttpExaminer {
-        async fn judge(&self, _request: &JudgeRequest) -> Result<Judgment, ExaminerError> {
-            Err(ExaminerError::Unavailable(format!(
-                "provider-backed examiner ({}/{}) is not built in the OSS core; \
-                 use MockExaminer offline or the cloud serum-worker",
-                self.provider, self.model
-            )))
-        }
-
-        fn id(&self) -> &str {
-            "http-examiner-stub"
-        }
+        &self.model
     }
 }
 
@@ -315,7 +262,11 @@ mod tests {
     async fn mock_identical_is_ten() {
         let ex = MockExaminer::new();
         let j = ex
-            .judge(&JudgeRequest::new("i", "the quick brown fox", "the quick brown fox"))
+            .judge(&JudgeRequest::new(
+                "i",
+                "the quick brown fox",
+                "the quick brown fox",
+            ))
             .await
             .unwrap();
         assert!((j.score - 10.0).abs() < 1e-9);
@@ -352,16 +303,9 @@ mod tests {
         assert_eq!(j.score, 4.0);
     }
 
-    #[tokio::test]
-    async fn stub_is_unavailable() {
-        let ex = stub::HttpExaminer::new("anthropic", "claude-x");
-        let err = ex.judge(&JudgeRequest::new("i", "e", "a")).await.unwrap_err();
-        assert!(matches!(err, ExaminerError::Unavailable(_)));
-    }
-
     #[test]
     fn llm_examiner_default_model() {
-        assert_eq!(LlmExaminer::DEFAULT_MODEL, "anthropic/claude-opus-4-8");
+        assert_eq!(LlmExaminer::DEFAULT_MODEL, "anthropic/claude-sonnet-5-5");
     }
 
     #[tokio::test]
@@ -369,7 +313,10 @@ mod tests {
         // Offline: an unknown provider fails at the registry before any network.
         let client = serum_llm::LlmClient::from_env();
         let ex = LlmExaminer::new(client, "bogus/model");
-        let err = ex.judge(&JudgeRequest::new("i", "e", "a")).await.unwrap_err();
+        let err = ex
+            .judge(&JudgeRequest::new("i", "e", "a"))
+            .await
+            .unwrap_err();
         assert!(matches!(err, ExaminerError::Unavailable(_)));
     }
 

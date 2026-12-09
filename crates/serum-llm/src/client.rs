@@ -2,6 +2,7 @@
 //! configuration, and credentials, then performs the async chat completion.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -12,6 +13,14 @@ use crate::{anthropic, gemini, openai};
 
 /// The default `max_tokens` requested when none is configured.
 pub const DEFAULT_MAX_TOKENS: u32 = 1024;
+
+/// Default whole-request timeout. Overridable with `SERUM_HTTP_TIMEOUT_SECS`
+/// or [`LlmClientBuilder::timeout`].
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Default number of retries on 429 / 5xx / timeouts. Overridable with
+/// `SERUM_MAX_RETRIES` or [`LlmClientBuilder::max_retries`].
+pub const DEFAULT_MAX_RETRIES: u32 = 3;
 
 /// A multi-provider async chat-completion client.
 ///
@@ -26,6 +35,8 @@ pub struct LlmClient {
     /// Explicit per-provider base URLs (override env / defaults).
     base_urls: HashMap<String, String>,
     max_tokens: u32,
+    max_retries: u32,
+    retry_base_delay: Duration,
 }
 
 impl Default for LlmClient {
@@ -53,14 +64,14 @@ impl LlmClient {
     }
 
     /// Run a chat completion. `model` is a litellm-style `provider/model` string
-    /// (e.g. `anthropic/claude-opus-4-8`, `openai/gpt-4o`, `gemini/gemini-2.0-flash`).
+    /// (e.g. `anthropic/claude-sonnet-5-5`, `openai/gpt-4o`, `gemini/gemini-2.0-flash`).
     pub async fn complete(
         &self,
         model: &str,
         messages: &[ChatMessage],
     ) -> Result<Completion, LlmError> {
-        let (provider, model_id) =
-            registry::split_model(model).ok_or_else(|| LlmError::InvalidModel(model.to_string()))?;
+        let (provider, model_id) = registry::split_model(model)
+            .ok_or_else(|| LlmError::InvalidModel(model.to_string()))?;
         let spec = registry::lookup(provider)
             .ok_or_else(|| LlmError::UnknownProvider(provider.to_string()))?;
 
@@ -123,22 +134,25 @@ impl LlmClient {
         model_id: &str,
         messages: &[ChatMessage],
     ) -> Result<Completion, LlmError> {
-        let key = self.resolve_key(spec)?.expect("anthropic key is required");
+        let key = self
+            .resolve_key(spec)?
+            .ok_or_else(|| LlmError::MissingApiKey(spec.name.to_string()))?;
         let base = self.resolve_base_url(spec)?;
         let body = anthropic::build_body(model_id, messages, self.max_tokens);
-        let requested = if model_id.is_empty() { anthropic::DEFAULT_MODEL } else { model_id };
+        let requested = if model_id.is_empty() {
+            anthropic::DEFAULT_MODEL
+        } else {
+            model_id
+        };
 
-        let resp = self
+        let req = self
             .http
             .post(format!("{}/v1/messages", base.trim_end_matches('/')))
             .header("x-api-key", key)
             .header("anthropic-version", anthropic::API_VERSION)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| transport(spec.name, e))?;
+            .json(&body);
 
-        let v = read_json(spec.name, resp).await?;
+        let v = self.send(spec.name, req).await?;
         anthropic::parse_response(requested, &v)
     }
 
@@ -150,18 +164,28 @@ impl LlmClient {
     ) -> Result<Completion, LlmError> {
         let key = self.resolve_key(spec)?;
         let base = self.resolve_base_url(spec)?;
-        let body = openai::build_body(model_id, messages, self.max_tokens);
+        let azure = spec.name == "azure";
+        // OpenAI (and Azure OpenAI) deprecated `max_tokens` in favour of
+        // `max_completion_tokens`, which reasoning models require. Other
+        // OpenAI-compatible hosts still expect `max_tokens`.
+        let completion_tokens_field = matches!(spec.name, "openai" | "azure");
+        let body = openai::build_body(model_id, messages, self.max_tokens, completion_tokens_field);
 
-        let mut req = self
-            .http
-            .post(format!("{}/chat/completions", base.trim_end_matches('/')))
-            .json(&body);
+        let url = if azure {
+            azure_chat_url(&base, model_id)
+        } else {
+            format!("{}/chat/completions", base.trim_end_matches('/'))
+        };
+        let mut req = self.http.post(url).json(&body);
         if let Some(k) = key {
-            req = req.header("authorization", format!("Bearer {k}"));
+            req = if azure {
+                req.header("api-key", k)
+            } else {
+                req.header("authorization", format!("Bearer {k}"))
+            };
         }
 
-        let resp = req.send().await.map_err(|e| transport(spec.name, e))?;
-        let v = read_json(spec.name, resp).await?;
+        let v = self.send(spec.name, req).await?;
         openai::parse_response(model_id, &v)
     }
 
@@ -171,41 +195,140 @@ impl LlmClient {
         model_id: &str,
         messages: &[ChatMessage],
     ) -> Result<Completion, LlmError> {
-        let key = self.resolve_key(spec)?.expect("gemini key is required");
+        let key = self
+            .resolve_key(spec)?
+            .ok_or_else(|| LlmError::MissingApiKey(spec.name.to_string()))?;
         let base = self.resolve_base_url(spec)?;
         let body = gemini::build_body(messages);
-        let url = gemini::build_url(&base, model_id, &key);
+        let url = gemini::build_url(&base, model_id);
 
-        let resp = self
+        // The key travels in a header, never the URL, so it cannot leak into
+        // error messages or proxy logs.
+        let req = self
             .http
             .post(url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| transport(spec.name, e))?;
+            .header("x-goog-api-key", key)
+            .json(&body);
 
-        let v = read_json(spec.name, resp).await?;
+        let v = self.send(spec.name, req).await?;
         gemini::parse_response(model_id, &v)
+    }
+
+    /// Send a request, retrying transient failures (429, 5xx, timeouts,
+    /// connection errors) with exponential backoff and jitter, honouring a
+    /// server-supplied `Retry-After`. Returns the decoded JSON body.
+    async fn send(&self, provider: &str, req: reqwest::RequestBuilder) -> Result<Value, LlmError> {
+        let mut attempt = 0u32;
+        loop {
+            // JSON bodies are buffered, so the builder is always cloneable.
+            let this_try = req.try_clone().ok_or_else(|| LlmError::Transport {
+                provider: provider.to_string(),
+                message: "request body is not retryable".into(),
+            })?;
+            match this_try.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let retryable = status.as_u16() == 429 || status.is_server_error();
+                    if retryable && attempt < self.max_retries {
+                        let wait = retry_after(&resp)
+                            .unwrap_or_else(|| backoff(self.retry_base_delay, attempt));
+                        tokio::time::sleep(wait).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return read_json(provider, resp).await;
+                }
+                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < self.max_retries => {
+                    tokio::time::sleep(backoff(self.retry_base_delay, attempt)).await;
+                    attempt += 1;
+                }
+                Err(e) => return Err(transport(provider, e)),
+            }
+        }
     }
 }
 
+/// Azure OpenAI chat URL. With `AZURE_API_VERSION` set, use the classic
+/// deployment route (`/openai/deployments/{model}/chat/completions?api-version=`);
+/// otherwise the v1 route (`/openai/v1/chat/completions`, model in the body).
+/// A base that already contains `/openai` is used as given.
+fn azure_chat_url(base: &str, deployment: &str) -> String {
+    let base = base.trim_end_matches('/');
+    let version = std::env::var("AZURE_API_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty());
+    if base.contains("/openai") {
+        return format!("{base}/chat/completions");
+    }
+    match version {
+        Some(v) => {
+            format!("{base}/openai/deployments/{deployment}/chat/completions?api-version={v}")
+        }
+        None => format!("{base}/openai/v1/chat/completions"),
+    }
+}
+
+/// Exponential backoff with up to 50% jitter: `base * 2^attempt`, capped at 30s.
+fn backoff(base: Duration, attempt: u32) -> Duration {
+    let exp = base.saturating_mul(1u32 << attempt.min(6));
+    let capped = exp.min(Duration::from_secs(30));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let jitter = capped.mul_f64((nanos % 500) as f64 / 1000.0);
+    capped + jitter
+}
+
+/// Parse a `Retry-After` header given in seconds (capped at 60s).
+fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
+    resp.headers()
+        .get("retry-after")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| Duration::from_secs_f64(s.min(60.0)))
+}
+
+/// Map a reqwest error to [`LlmError::Transport`], stripping the URL so no
+/// query-string secret can ever reach a log line.
 fn transport(provider: &str, e: reqwest::Error) -> LlmError {
-    LlmError::Transport { provider: provider.to_string(), message: e.to_string() }
+    let kind = if e.is_timeout() {
+        "request timed out"
+    } else if e.is_connect() {
+        "could not connect"
+    } else {
+        ""
+    };
+    let detail = e.without_url().to_string();
+    let message = if kind.is_empty() {
+        detail
+    } else {
+        format!("{kind}: {detail}")
+    };
+    LlmError::Transport {
+        provider: provider.to_string(),
+        message,
+    }
 }
 
 /// Check the HTTP status and decode the JSON body, mapping non-success to
 /// [`LlmError::Api`] and decode failures to [`LlmError::Parse`].
 async fn read_json(provider: &str, resp: reqwest::Response) -> Result<Value, LlmError> {
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| transport(provider, e))?;
+    let text = resp.text().await.map_err(|e| transport(provider, e))?;
 
     if !status.is_success() {
         let mut body = text;
         body.truncate(2048);
-        return Err(LlmError::Api { provider: provider.to_string(), status: status.as_u16(), body });
+        return Err(LlmError::Api {
+            provider: provider.to_string(),
+            status: status.as_u16(),
+            body,
+        });
     }
 
     serde_json::from_str(&text).map_err(|e| LlmError::Parse {
@@ -220,6 +343,13 @@ pub struct LlmClientBuilder {
     keys: HashMap<String, String>,
     base_urls: HashMap<String, String>,
     max_tokens: Option<u32>,
+    timeout: Option<Duration>,
+    max_retries: Option<u32>,
+    retry_base_delay: Option<Duration>,
+}
+
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
 }
 
 impl LlmClientBuilder {
@@ -241,13 +371,48 @@ impl LlmClientBuilder {
         self
     }
 
+    /// Set the whole-request timeout (default [`DEFAULT_TIMEOUT`]).
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Set how many times a transient failure is retried (default
+    /// [`DEFAULT_MAX_RETRIES`]; `0` disables retries).
+    pub fn max_retries(mut self, retries: u32) -> Self {
+        self.max_retries = Some(retries);
+        self
+    }
+
+    /// Set the base delay for exponential backoff (default 500ms).
+    pub fn retry_base_delay(mut self, delay: Duration) -> Self {
+        self.retry_base_delay = Some(delay);
+        self
+    }
+
     /// Finish building the client.
     pub fn build(self) -> LlmClient {
+        let timeout = self
+            .timeout
+            .or_else(|| env_u64("SERUM_HTTP_TIMEOUT_SECS").map(Duration::from_secs))
+            .unwrap_or(DEFAULT_TIMEOUT);
+        let max_retries = self
+            .max_retries
+            .or_else(|| env_u64("SERUM_MAX_RETRIES").map(|n| n.min(10) as u32))
+            .unwrap_or(DEFAULT_MAX_RETRIES);
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10).min(timeout))
+            .timeout(timeout)
+            .user_agent(concat!("serum/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         LlmClient {
-            http: reqwest::Client::new(),
+            http,
             keys: self.keys,
             base_urls: self.base_urls,
             max_tokens: self.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            max_retries,
+            retry_base_delay: self.retry_base_delay.unwrap_or(Duration::from_millis(500)),
         }
     }
 }
@@ -259,21 +424,30 @@ mod tests {
     #[tokio::test]
     async fn unknown_provider_errors() {
         let c = LlmClient::builder().build();
-        let err = c.complete("bogus/x", &[ChatMessage::user("hi")]).await.unwrap_err();
+        let err = c
+            .complete("bogus/x", &[ChatMessage::user("hi")])
+            .await
+            .unwrap_err();
         assert!(matches!(err, LlmError::UnknownProvider(p) if p == "bogus"));
     }
 
     #[tokio::test]
     async fn invalid_model_string_errors() {
         let c = LlmClient::builder().build();
-        let err = c.complete("/nope", &[ChatMessage::user("hi")]).await.unwrap_err();
+        let err = c
+            .complete("/nope", &[ChatMessage::user("hi")])
+            .await
+            .unwrap_err();
         assert!(matches!(err, LlmError::InvalidModel(_)));
     }
 
     #[tokio::test]
     async fn unsupported_provider_errors() {
         let c = LlmClient::builder().build();
-        let err = c.complete("bedrock/claude", &[ChatMessage::user("hi")]).await.unwrap_err();
+        let err = c
+            .complete("bedrock/claude", &[ChatMessage::user("hi")])
+            .await
+            .unwrap_err();
         assert!(matches!(err, LlmError::Unsupported(p, _) if p == "bedrock"));
     }
 
@@ -285,7 +459,10 @@ mod tests {
             return;
         }
         let c = LlmClient::builder().build();
-        let err = c.complete("openai/gpt-4o", &[ChatMessage::user("hi")]).await.unwrap_err();
+        let err = c
+            .complete("openai/gpt-4o", &[ChatMessage::user("hi")])
+            .await
+            .unwrap_err();
         assert!(matches!(err, LlmError::MissingApiKey(p) if p == "openai"));
     }
 
@@ -299,9 +476,14 @@ mod tests {
 
     #[test]
     fn builder_key_resolution_prefers_explicit() {
-        let c = LlmClient::builder().api_key("openai", "sk-explicit").build();
+        let c = LlmClient::builder()
+            .api_key("openai", "sk-explicit")
+            .build();
         let spec = registry::lookup("openai").unwrap();
-        assert_eq!(c.resolve_key(spec).unwrap(), Some("sk-explicit".to_string()));
+        assert_eq!(
+            c.resolve_key(spec).unwrap(),
+            Some("sk-explicit".to_string())
+        );
     }
 
     #[test]

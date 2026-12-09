@@ -1,6 +1,6 @@
 //! # serum-llm
 //!
-//! A multi-provider async chat-completion client for [Serum](https://github.com/claudeskillspro/serum).
+//! A multi-provider async chat-completion client for [Serum](https://github.com/agentskillspro/serum).
 //! Serum tests models across providers, so it needs to actually call the major
 //! LLM providers. This crate does that behind one small surface — [`LlmClient`]
 //! and [`LlmClient::complete`] — using **litellm-style `provider/model` strings**
@@ -12,7 +12,7 @@
 //! # async fn demo() -> Result<(), serum_llm::LlmError> {
 //! let client = LlmClient::from_env();
 //! let reply = client
-//!     .complete("anthropic/claude-opus-4-8", &[ChatMessage::user("Say hi.")])
+//!     .complete("anthropic/claude-sonnet-5-5", &[ChatMessage::user("Say hi.")])
 //!     .await?;
 //! println!("{}", reply.text);
 //! # Ok(())
@@ -41,7 +41,16 @@
 //!
 //! **AWS Bedrock** (`bedrock`) and **Google Vertex** (`vertex`) are recognized
 //! but return [`LlmError::Unsupported`] — their SigV4 / OAuth service-account
-//! auth is heavier and is tracked as future work (see the registry `TODO`s).
+//! auth is planned (see the registry `TODO`s).
+//!
+//! ## Reliability
+//!
+//! Every request has a timeout ([`DEFAULT_TIMEOUT`], env
+//! `SERUM_HTTP_TIMEOUT_SECS`) and transient failures — HTTP 429, 5xx, timeouts,
+//! connection errors — are retried with exponential backoff and jitter
+//! ([`DEFAULT_MAX_RETRIES`], env `SERUM_MAX_RETRIES`), honouring `Retry-After`.
+//! API keys are only ever sent in headers, and transport errors never include
+//! the request URL.
 //!
 //! A missing key for a selected provider surfaces as [`LlmError::MissingApiKey`]
 //! *before* any network call. The registry is a single static table
@@ -55,11 +64,18 @@ mod message;
 mod openai;
 pub mod registry;
 
-pub use client::{LlmClient, LlmClientBuilder, DEFAULT_MAX_TOKENS};
+pub use client::{
+    LlmClient, LlmClientBuilder, DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT,
+};
 pub use error::LlmError;
 pub use message::{ChatMessage, Completion, Role};
-pub use registry::{credentials_available, provider_is_known, split_model, Transport};
+pub use registry::{
+    credentials_available, provider_is_known, split_model, ProviderSpec, Transport,
+};
 
-/// The default Anthropic model id (`claude-opus-4-8`) — the recommended judge /
+/// The default Anthropic model id (`claude-sonnet-5-5`) — the recommended judge /
 /// candidate model when a caller doesn't specify one.
 pub const DEFAULT_ANTHROPIC_MODEL: &str = anthropic::DEFAULT_MODEL;
+
+/// [`DEFAULT_ANTHROPIC_MODEL`] as a litellm `provider/model` string.
+pub const DEFAULT_ANTHROPIC_SPEC: &str = "anthropic/claude-sonnet-5-5";

@@ -176,11 +176,26 @@ mod tests {
 
     #[test]
     fn consistency_bands() {
-        assert_eq!(ConsistencyLevel::from_similarity(0.9), ConsistencyLevel::VeryHigh);
-        assert_eq!(ConsistencyLevel::from_similarity(0.8), ConsistencyLevel::High);
-        assert_eq!(ConsistencyLevel::from_similarity(0.7), ConsistencyLevel::Medium);
-        assert_eq!(ConsistencyLevel::from_similarity(0.6), ConsistencyLevel::Low);
-        assert_eq!(ConsistencyLevel::from_similarity(0.4), ConsistencyLevel::VeryLow);
+        assert_eq!(
+            ConsistencyLevel::from_similarity(0.9),
+            ConsistencyLevel::VeryHigh
+        );
+        assert_eq!(
+            ConsistencyLevel::from_similarity(0.8),
+            ConsistencyLevel::High
+        );
+        assert_eq!(
+            ConsistencyLevel::from_similarity(0.7),
+            ConsistencyLevel::Medium
+        );
+        assert_eq!(
+            ConsistencyLevel::from_similarity(0.6),
+            ConsistencyLevel::Low
+        );
+        assert_eq!(
+            ConsistencyLevel::from_similarity(0.4),
+            ConsistencyLevel::VeryLow
+        );
     }
 
     #[test]
