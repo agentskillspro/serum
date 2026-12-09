@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # End-to-end test of the optional account commands against a LOCAL
-# AgentSkillsPro API (the api-claudeskillspro-com repo) running in dev mode, so magic
+# AgentSkillsPro API (the api-agentskillspro-com repo) running in dev mode, so magic
 # sign-in links are printed to its log. Exercises the real device-code login,
 # whoami, publish (live accepted, mock refused, tampered refused), the public
 # leaderboard and logout. Never point this at production.
 #
-#   CSP_API_URL=http://127.0.0.1:47911 API_LOG=/tmp/api.log \
+#   ASP_API_URL=http://127.0.0.1:47911 API_LOG=/tmp/api.log \
 #   LIVE_SCORECARD=path/to/run.signed.json PG_CONTAINER=my-pg bash scripts/api-e2e.sh
 set -euo pipefail
-API=${CSP_API_URL:-http://127.0.0.1:8080}
+API=${ASP_API_URL:-http://127.0.0.1:8080}
 API_LOG=${API_LOG:?set API_LOG to the API process log (the dev mailer prints sign-in links there)}
 S=${SERUM_BIN:-$(cd "$(dirname "$0")/.." && pwd)/target/release/serum}
 W=$(mktemp -d); cd "$W"
-export CSP_API_URL=$API CSP_CONFIG_DIR=$W/csp SERUM_CONFIG_DIR=$W/serum NO_COLOR=1
+export ASP_API_URL=$API ASP_CONFIG_DIR=$W/asp SERUM_CONFIG_DIR=$W/serum NO_COLOR=1
 step(){ printf '\n== %s\n' "$*"; }
 
 step "whoami before login"
@@ -35,7 +35,7 @@ echo "session: ${SESSION:0:9}…"
 step "approve the CLI's device code as that user"
 curl -s -X POST $API/v1/auth/device/approve -H "authorization: Bearer $SESSION" -H 'content-type: application/json' -d "{\"user_code\":\"$CODE\"}"; echo
 wait $LOGIN_PID; tail -3 login.out
-ls -l "$W/csp/config.toml" | awk '{print $1, $NF}'
+ls -l "$W/asp/config.toml" | awk '{print $1, $NF}'
 
 step "whoami after login"
 $S whoami
@@ -56,17 +56,17 @@ sed 's/"aq": [0-9.]*/"aq": 99.0/' live.signed.json > tampered.json
 $S publish tampered.json && { echo "UNEXPECTED: tampered accepted"; exit 1; } || echo "(refused as expected)"
 
 step "leaderboard (public; no token)"
-CSP_CONFIG_DIR=$W/nobody $S leaderboard customer-support
+ASP_CONFIG_DIR=$W/nobody $S leaderboard customer-support
 
 step "rows stored in Postgres"
-[ -n "${PG_CONTAINER:-}" ] && docker exec "$PG_CONTAINER" psql -U csp -d csp -Atc "select id, workspace_id, candidate, mode, round(aq::numeric,1), level, vertical, key_id from serum_scorecards"
+[ -n "${PG_CONTAINER:-}" ] && docker exec "$PG_CONTAINER" psql -U asp -d asp -Atc "select id, workspace_id, candidate, mode, round(aq::numeric,1), level, vertical, key_id from serum_scorecards"
 
-step "CI paths: login --with-key into a fresh config, and CSP_API_KEY with no config"
-KEY=$(sed -n 's/^token = "\(.*\)"/\1/p' "$W/csp/config.toml")
-CSP_CONFIG_DIR=$W/ci $S login --with-key "$KEY"
-CSP_CONFIG_DIR=$W/ci $S whoami
-CSP_CONFIG_DIR=$W/none CSP_API_KEY="$KEY" $S whoami
-CSP_CONFIG_DIR=$W/bad $S login --with-key cspk_not_a_real_key && { echo "UNEXPECTED: bad key accepted"; exit 1; } || echo "(bad key refused as expected)"
+step "CI paths: login --with-key into a fresh config, and ASP_API_KEY with no config"
+KEY=$(sed -n 's/^token = "\(.*\)"/\1/p' "$W/asp/config.toml")
+ASP_CONFIG_DIR=$W/ci $S login --with-key "$KEY"
+ASP_CONFIG_DIR=$W/ci $S whoami
+ASP_CONFIG_DIR=$W/none ASP_API_KEY="$KEY" $S whoami
+ASP_CONFIG_DIR=$W/bad $S login --with-key aspk_not_a_real_key && { echo "UNEXPECTED: bad key accepted"; exit 1; } || echo "(bad key refused as expected)"
 
 step "logout"
 $S logout

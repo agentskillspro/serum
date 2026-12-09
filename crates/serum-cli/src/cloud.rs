@@ -4,10 +4,15 @@
 //! Nothing here runs unless one of those commands is invoked; every other
 //! serum command works without an account. Credentials live in the shared
 //! AgentSkillsPro config (`<config dir>/agentskillspro/config.toml`, written
-//! 0600). A login made by the older `claudeskillspro` CLI
-//! (`<config dir>/claudeskillspro/config.toml`) is picked up too, so signing in
+//! 0600). A login made by the older CLI under the previous brand is picked up
+//! too (legacy: `<config dir>/claudeskillspro/config.toml`), so signing in
 //! once works for both. Only the `token` and `workspace_id` keys are touched;
 //! anything else in that file is preserved.
+//!
+//! Environment: `ASP_API_URL`, `ASP_API_KEY` and `ASP_CONFIG_DIR`. The older
+//! names (legacy: `CSP_*`) are still read when the `ASP_*` one is unset. API
+//! keys are passed through as-is, so `aspk_` keys and older (legacy: `cspk_`)
+//! keys both work.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -16,13 +21,19 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// The production API. Overridable with `CSP_API_URL`.
+/// The production API. Overridable with `ASP_API_URL`.
 pub const DEFAULT_API_URL: &str = "https://api.agentskillspro.com";
 
+/// Read `ASP_<name>`, falling back to the older name (see `legacy:` below).
+/// Empty values count as unset.
+fn env_var(name: &str) -> Option<String> {
+    let non_empty = |k: String| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let legacy = format!("CSP_{name}"); // legacy: pre-rename env name
+    non_empty(format!("ASP_{name}")).or_else(|| non_empty(legacy))
+}
+
 pub fn api_url() -> String {
-    std::env::var("CSP_API_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
+    env_var("API_URL")
         .unwrap_or_else(|| DEFAULT_API_URL.to_string())
         .trim_end_matches('/')
         .to_string()
@@ -30,10 +41,10 @@ pub fn api_url() -> String {
 
 /// Config directory names, newest first. The first one that already holds a
 /// config file is used; new logins go to the first.
-const CONFIG_DIRS: &[&str] = &["agentskillspro", "claudeskillspro"];
+const CONFIG_DIRS: &[&str] = &["agentskillspro", "claudeskillspro"]; // legacy: pre-rename config dir
 
 fn config_path() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("CSP_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = env_var("CONFIG_DIR") {
         return Ok(PathBuf::from(dir).join("config.toml"));
     }
     let base =
@@ -65,12 +76,11 @@ fn save_table(t: &toml::Table) -> Result<()> {
     crate::signing::write_private(&p, &body)
 }
 
-/// The bearer token: `CSP_API_KEY`, then the shared config file.
+/// The bearer token: `ASP_API_KEY` (legacy: `CSP_API_KEY`), then the shared
+/// config file.
 pub fn token() -> Result<Option<String>> {
-    if let Ok(k) = std::env::var("CSP_API_KEY") {
-        if !k.trim().is_empty() {
-            return Ok(Some(k.trim().to_string()));
-        }
+    if let Some(k) = env_var("API_KEY") {
+        return Ok(Some(k.trim().to_string()));
     }
     Ok(load_table()?
         .get("token")
@@ -111,7 +121,7 @@ async fn decode(resp: reqwest::Response, what: &str) -> Result<Value> {
 }
 
 fn require_token() -> Result<String> {
-    token()?.ok_or_else(|| anyhow!("not signed in — run `serum login` (or set CSP_API_KEY)"))
+    token()?.ok_or_else(|| anyhow!("not signed in — run `serum login` (or set ASP_API_KEY)"))
 }
 
 async fn session(token: &str) -> Result<Value> {

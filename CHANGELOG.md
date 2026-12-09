@@ -23,6 +23,7 @@ First public release.
 - In-browser verification of signed scorecards in `serum-wasm`.
 
 ### Changed
+- Account commands read `ASP_API_URL`, `ASP_API_KEY` and `ASP_CONFIG_DIR`; the legacy `CSP_*` names are still honoured when the new ones are unset, and both `aspk_` and legacy `cspk_` API keys are accepted.
 - Literal recall is now the share of the reference's content words present in an answer (exact match still scores 1.0), so a correct paraphrase no longer caps AQ at 60.
 - An explicit `--model` without credentials is now an error instead of silently falling back to a mock.
 - Default Anthropic model is `claude-sonnet-5-5`.
