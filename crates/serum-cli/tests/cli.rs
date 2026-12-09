@@ -969,18 +969,18 @@ fn logout_preserves_other_settings_of_the_shared_config() {
     assert!(cfg.contains("kungfu.local"));
 }
 
-/// A login written by the older CLI (legacy: `claudeskillspro` config dir) is
-/// still found, and new logins go to the `agentskillspro` directory.
+/// Without `ASP_CONFIG_DIR`, the shared config lives in
+/// `<config dir>/agentskillspro/config.toml`.
 #[cfg(all(feature = "cloud", target_os = "linux"))]
 #[test]
-fn legacy_config_dir_is_honoured() {
+fn default_config_dir_is_agentskillspro() {
     let env = Env::new();
     let xdg = env.path("xdg");
-    let old_dir = xdg.join("claudeskillspro"); // legacy: pre-rename config dir
-    std::fs::create_dir_all(&old_dir).unwrap();
+    let dir = xdg.join("agentskillspro");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        old_dir.join("config.toml"),
-        "token = \"cspk_legacy\"\n[profiles.onprem]\nurl = \"https://k.local\"\n", // legacy: old key prefix
+        dir.join("config.toml"),
+        "token = \"aspk_x\"\n[profiles.onprem]\nurl = \"https://k.local\"\n",
     )
     .unwrap();
     env.serum()
@@ -988,27 +988,26 @@ fn legacy_config_dir_is_honoured() {
         .env("XDG_CONFIG_HOME", &xdg)
         .arg("logout")
         .assert()
-        .success();
-    let legacy = std::fs::read_to_string(old_dir.join("config.toml")).unwrap();
-    assert!(!legacy.contains("_legacy"), "{legacy}");
-    assert!(legacy.contains("k.local"));
-    assert!(!xdg.join("agentskillspro").exists());
+        .success()
+        .stdout(predicate::str::contains("Signed out"));
+    let cfg = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(!cfg.contains("aspk_x"), "{cfg}");
+    assert!(cfg.contains("k.local"));
 }
 
-/// `ASP_API_URL` / `ASP_API_KEY` / `ASP_CONFIG_DIR` win over the older names
-/// when both are set, and `aspk_` keys are used as-is.
+/// `ASP_API_KEY` is used as the bearer token without a stored login.
 #[cfg(feature = "cloud")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn asp_env_vars_take_precedence() {
+async fn asp_api_key_env_is_used() {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/auth/session"))
-        .and(header("authorization", "Bearer aspk_new"))
+        .and(header("authorization", "Bearer aspk_env"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"workspace_id": "ws_asp"})),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"workspace_id": "ws_env"})),
         )
         .mount(&server)
         .await;
@@ -1017,79 +1016,14 @@ async fn asp_env_vars_take_precedence() {
     let uri = server.uri();
     let e = &env;
     tokio::task::block_in_place(|| {
-        let run = |args: &[&str]| {
-            let mut c = e.serum();
-            c.args(args)
-                .env("ASP_API_URL", &uri)
-                .env("CSP_API_URL", "http://127.0.0.1:9") // legacy: must be ignored
-                .env("CSP_CONFIG_DIR", e.path("old-config")); // legacy: must be ignored
-            c
-        };
-        run(&["whoami"])
-            .env("ASP_API_KEY", "aspk_new")
-            .env("CSP_API_KEY", "cspk_old") // legacy: must be ignored
+        e.serum()
+            .arg("whoami")
+            .env("ASP_API_URL", &uri)
+            .env("ASP_API_KEY", "aspk_env")
             .assert()
             .success()
-            .stdout(predicate::str::contains("ws_asp"));
-        run(&["login", "--with-key", "aspk_new"])
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("ws_asp"));
-        let cfg = std::fs::read_to_string(e.path("asp-config/config.toml")).unwrap();
-        assert!(cfg.contains("aspk_new"));
-        assert!(!e.path("old-config").exists());
-    });
-}
-
-/// With only the older env names set, they are still honoured, and older
-/// key prefixes are accepted unchanged.
-#[cfg(feature = "cloud")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_env_vars_and_key_prefix_still_work() {
-    use wiremock::matchers::{header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/v1/auth/session"))
-        .and(header("authorization", "Bearer cspk_old")) // legacy: old key prefix
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"workspace_id": "ws_old"})),
-        )
-        .mount(&server)
-        .await;
-
-    let env = Env::new();
-    let uri = server.uri();
-    let e = &env;
-    tokio::task::block_in_place(|| {
-        let run = |args: &[&str]| {
-            let mut c = e.serum();
-            c.args(args)
-                .env_remove("ASP_API_URL")
-                .env_remove("ASP_CONFIG_DIR")
-                .env("CSP_API_URL", &uri) // legacy: pre-rename env name
-                .env("CSP_CONFIG_DIR", e.path("old-config")); // legacy: pre-rename env name
-            c
-        };
-        run(&["whoami"])
-            .env("CSP_API_KEY", "cspk_old") // legacy: pre-rename env name and key prefix
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("ws_old"));
-        run(&["login", "--with-key", "cspk_old"]) // legacy: old key prefix
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("ws_old"));
-        let cfg = std::fs::read_to_string(e.path("old-config/config.toml")).unwrap();
-        assert!(cfg.contains("cspk_old")); // legacy: old key prefix
-        assert!(!e.path("asp-config").exists());
-        // An empty ASP_* value counts as unset, so the legacy name still applies.
-        run(&["whoami"])
-            .env("ASP_API_URL", "")
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("ws_old"));
+            .stdout(predicate::str::contains("ws_env"));
+        assert!(!e.path("asp-config/config.toml").exists());
     });
 }
 
