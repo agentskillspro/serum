@@ -152,6 +152,10 @@ Meaning carries more weight than wording. Verdicts: **EXCELLENT** > 85, **GOOD**
 by probe family (qa, extraction, adversarial, refusal-shape, tool-selection, compression,
 decompression, concept) and lists the weakest probes, so you can see *what* to fix.
 
+**Can it be gamed?** A score is most trustworthy when the battery is your own, the judge is from a
+different family than the candidates, and the run is signed. [How serum resists gaming](docs/gaming-resistance.md)
+covers each attack, what serum does about it, and the known gaps. What's next is in the [roadmap](ROADMAP.md).
+
 ## Optional: AgentSkillsPro account
 
 Serum never needs an account. If you use [AgentSkillsPro](https://www.agentskillspro.com),
