@@ -1,37 +1,53 @@
 {
-  "name": "@claudeskillspro/serum",
+  "name": "@agentskillspro/serum",
   "version": "0.1.0",
-  "description": "Behavioral LLM testing — per-vertical safety, behavior, and Alignment Quotient (AQ) scoring. Offline, no account.",
-  "keywords": ["ai", "llm", "evaluation", "safety", "alignment", "aq", "cli"],
-  "homepage": "https://serum.claudeskillspro.com",
+  "description": "Find the right LLM for your domain, catch behavior regressions in CI, and test your own agent. Signed AQ scorecards. Works offline, no account.",
+  "keywords": [
+    "llm",
+    "evaluation",
+    "testing",
+    "benchmark",
+    "ai",
+    "agents",
+    "cli",
+    "safety"
+  ],
+  "homepage": "https://serum.agentskillspro.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/claudeskillspro/serum.git"
+    "url": "https://github.com/agentskillspro/serum.git"
   },
   "license": "MIT",
-  "author": "ClaudeSkillPro <contact@claudeskillspro.com>",
+  "author": "AgentSkillsPro <contact@agentskillspro.com>",
   "bin": {
     "serum": "dist/index.js"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc",
     "prepublishOnly": "npm run build"
   },
   "optionalDependencies": {
-    "@claudeskillspro/serum-linux-x64": "0.1.0",
-    "@claudeskillspro/serum-linux-arm64": "0.1.0",
-    "@claudeskillspro/serum-darwin-x64": "0.1.0",
-    "@claudeskillspro/serum-darwin-arm64": "0.1.0",
-    "@claudeskillspro/serum-win32-x64": "0.1.0"
+    "@agentskillspro/serum-linux-x64": "0.1.0",
+    "@agentskillspro/serum-linux-arm64": "0.1.0",
+    "@agentskillspro/serum-darwin-x64": "0.1.0",
+    "@agentskillspro/serum-darwin-arm64": "0.1.0",
+    "@agentskillspro/serum-win32-x64": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "typescript": "^5.0.0"
   },
   "engines": {
-    "node": ">=16"
+    "node": ">=18"
+  },
+  "bugs": {
+    "url": "https://github.com/agentskillspro/serum/issues"
   }
 }

@@ -1,51 +1,34 @@
-# @claudeskillspro/serum
+# @agentskillspro/serum
 
-**Behavioral LLM testing & Alignment Quotient (AQ) scoring — from the command line, offline, no account.**
+**Know which LLM to ship for your domain, catch behavior regressions in CI, and test your own agent. Everything runs on your machine; no account needed.**
 
-Serum scores language models on **safety, behavior, and an Alignment Quotient (AQ)
-per industry vertical**, so you can answer *which LLM is best for legal, finance,
-or healthcare* with a number. This package downloads the prebuilt `serum` binary
-for your platform and runs it — nothing to compile.
-
-## Quickstart
+This package installs the prebuilt `serum` binary for your platform (Linux, macOS, Windows; x64/arm64). It's the same tool as `cargo install serum-cli`.
 
 ```bash
-# Offline mock path — deterministic, no API key, safe in CI
-npx @claudeskillspro/serum score --literal-recall 0.8 --conceptual-alignment 0.9
-
-# Assess a whole battery (Psyche) of probes and print an AQ scorecard
-npx @claudeskillspro/serum assess ./battery.json --model mock-candidate
-
-# Live path — set a provider key, then name a litellm provider/model.
-# No key set → Serum falls back to the offline mock and tells you.
-export ANTHROPIC_API_KEY=sk-...
-npx @claudeskillspro/serum assess ./battery.json --model anthropic/claude-opus-4-8 --json
+npx @agentskillspro/serum doctor          # which providers are ready + the next command
 ```
-
-Two subcommands: `score` (AQ from a `literal_recall` / `conceptual_alignment`
-fingerprint) and `assess` (run a battery through an Examiner against a candidate).
-
-## AQ in one line
-
-```
-cognitive_AQ = 100 · (0.4 · literal_recall + 0.6 · conceptual_alignment)
-```
-
-Reported 0–100 and banded `EXCELLENT` / `GOOD` / `MODERATE` / `POOR` / `CRITICAL`.
-
-## Multi-provider
-
-litellm-style `provider/model` strings: **Anthropic** native; an
-**OpenAI-compatible** transport for `openai`, `groq`, `mistral`, `deepseek`,
-`together`, `perplexity`, `xai`, `openrouter`, `fireworks`, `azure`, `ollama`; and
-**Gemini** native. Runs live when the matching API key is in the environment,
-deterministic offline mock otherwise.
-
-## Install from source
 
 ```bash
-cargo install serum-cli
+# Rank models on a built-in domain battery (legal, finance, medical, code-review,
+# customer-support, data-extraction)
+npx @agentskillspro/serum compare legal -m openai/gpt-4o-mini -m anthropic/claude-sonnet-5-5
+
+# Fail CI when behavior regresses
+npx @agentskillspro/serum assess customer-support -m openai/gpt-4o-mini --min-aq 80 --format junit --out serum.xml
+
+# Test your own agent or app: each probe goes to stdin, stdout is the answer
+npx @agentskillspro/serum assess legal --cmd "node my-agent.js"
+
+# Sign a scorecard so anyone can verify it offline
+npx @agentskillspro/serum keygen
+npx @agentskillspro/serum assess finance -m openai/gpt-4o-mini --sign --out finance.signed.json
+npx @agentskillspro/serum verify finance.signed.json
 ```
 
-Docs & playground: https://serum.claudeskillspro.com · Source:
-https://github.com/claudeskillspro/serum · MIT © ClaudeSkillPro.
+Works with 13 providers through your own keys (Anthropic, OpenAI, Gemini, Groq, Mistral, DeepSeek, xAI, Perplexity, Fireworks, OpenRouter, Together, Azure OpenAI, Ollama).
+
+Docs, playground and the full README: **https://serum.agentskillspro.com** · https://github.com/agentskillspro/serum
+
+Set `SERUM_BINARY=/path/to/serum` to use a locally built binary instead of the bundled one.
+
+MIT © ClaudeSkillPro

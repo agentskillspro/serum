@@ -1,0 +1,41 @@
+# Gate merges on model behavior. Copy to .github/workflows/serum.yml.
+#
+# Fails the check when AQ drops below the bar, uploads a JUnit report so the
+# failing probes show up in the PR, and (optionally) a signed scorecard.
+name: serum
+
+on:
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1' # weekly: catch silent provider-side model changes
+
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install serum
+        run: |
+          curl -fsSL https://github.com/agentskillspro/serum/releases/latest/download/serum-linux-x86_64.tar.gz \
+            | tar -xz -C /usr/local/bin serum
+          serum --version
+
+      - name: Assess
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}   # used as the judge
+          SERUM_JUDGE: anthropic/claude-sonnet-5-5
+        run: |
+          # Your own battery (serum init), or a built-in one such as `customer-support`.
+          serum assess ./serum/support.json \
+            --model openai/gpt-4o-mini \
+            --min-aq 80 \
+            --format junit --out serum-report.xml
+
+      - name: Publish test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serum-report
+          path: serum-report.xml

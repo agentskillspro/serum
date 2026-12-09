@@ -1,204 +1,158 @@
 name: Release
 
+# Push a tag `vX.Y.Z` (matching the workspace version in Cargo.toml) to:
+#   1. run the full CI suite,
+#   2. build static binaries for 5 platforms + SHA256SUMS and attach them to a GitHub Release,
+#   3. publish the crates to crates.io (needs secret CARGO_REGISTRY_TOKEN),
+#   4. publish the npm wrapper + platform packages (needs secret NPM_TOKEN).
+# Every step fails loudly: a partial release shows up red, never green.
+
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version to release (e.g., 0.1.0)'
-        required: true
+    tags: ['v*']
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Check tag matches Cargo version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          tag="${GITHUB_REF#refs/tags/v}"
+          cargo_version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$tag" != "$cargo_version" ]; then
+            echo "::error::tag v$tag does not match Cargo.toml version $cargo_version"; exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          case "$tag" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT";; *) echo "prerelease=false" >> "$GITHUB_OUTPUT";; esac
+
   build:
-    name: Build - ${{ matrix.name }}
+    name: Build ${{ matrix.name }}
+    needs: [ci, version]
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            name: linux-x86_64
-            ext: tar.gz
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-            name: linux-arm64
-            ext: tar.gz
-            cross: true
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            name: darwin-x86_64
-            ext: tar.gz
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            name: darwin-arm64
-            ext: tar.gz
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            name: windows-x86_64
-            ext: zip
+          - { target: x86_64-unknown-linux-musl,  os: ubuntu-latest,  name: linux-x86_64,   cross: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest,  name: linux-arm64,    cross: true }
+          - { target: x86_64-apple-darwin,        os: macos-latest,   name: darwin-x86_64 }
+          - { target: aarch64-apple-darwin,       os: macos-latest,   name: darwin-arm64 }
+          - { target: x86_64-pc-windows-msvc,     os: windows-latest, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install cross
+      - uses: taiki-e/install-action@cross
         if: matrix.cross
-        uses: taiki-e/install-action@cross
-      - name: Build (cross)
-        if: matrix.cross
-        run: cross build --release --target ${{ matrix.target }} -p serum-cli
-      - name: Build (native)
-        if: "!matrix.cross"
-        run: cargo build --release --target ${{ matrix.target }} -p serum-cli
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
+      - name: Build
+        shell: bash
+        run: |
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release --locked --target ${{ matrix.target }} -p serum-cli
+          else
+            cargo build --release --locked --target ${{ matrix.target }} -p serum-cli
+          fi
+      - name: Smoke test
+        if: "!matrix.cross || matrix.target == 'x86_64-unknown-linux-musl'"
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/release/serum
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" assess demo --offline
+      - name: Package
+        shell: bash
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/serum dist/
-          cd dist
-          tar -czf serum-${{ matrix.name }}.tar.gz serum
-          shasum -a 256 serum-${{ matrix.name }}.tar.gz > serum-${{ matrix.name }}.tar.gz.sha256
-          rm serum
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path dist -Force
-          Copy-Item target/${{ matrix.target }}/release/serum.exe dist/
-          Compress-Archive -Path dist/serum.exe -DestinationPath dist/serum-${{ matrix.name }}.zip
-          $hash = (Get-FileHash dist/serum-${{ matrix.name }}.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  serum-${{ matrix.name }}.zip" | Out-File dist/serum-${{ matrix.name }}.zip.sha256 -Encoding ASCII
-          Remove-Item dist/serum.exe
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+          cd target/${{ matrix.target }}/release
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "../../../dist/serum-${{ matrix.name }}.zip" serum.exe
+          else
+            tar -czf "../../../dist/serum-${{ matrix.name }}.tar.gz" serum
+          fi
+      - uses: actions/upload-artifact@v4
         with:
           name: serum-${{ matrix.name }}
-          path: dist/serum-${{ matrix.name }}.*
-          retention-days: 1
+          path: dist/*
+          retention-days: 3
+          if-no-files-found: error
 
-  release:
-    name: Create Release
-    needs: build
+  github-release:
+    name: GitHub Release
+    needs: [build, version]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Get version
-        id: version
-        run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-          fi
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          path: dist
           merge-multiple: true
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Checksums
+        run: cd dist && sha256sum -- ./* | sed "s|  ./|  |" > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.version.outputs.version }}
-          name: v${{ steps.version.outputs.version }}
-          files: artifacts/*
+          tag_name: v${{ needs.version.outputs.version }}
+          name: v${{ needs.version.outputs.version }}
+          files: dist/*
           generate_release_notes: true
-          draft: false
-          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          fail_on_unmatched_files: true
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
 
-  publish-crates:
-    name: Publish to crates.io
-    needs: release
+  crates-io:
+    name: Publish crates.io
+    needs: [github-release, version]
+    if: needs.version.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
-    if: "!contains(needs.release.outputs.version, '-')"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Publish crates (leaf-first)
+      # Publishes every crate without `publish = false`, in dependency order.
+      - run: cargo publish --workspace --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          for crate in serum-core serum-examiner serum-skills serum-agents serum-wasm serum-engine serum-cli; do
-            echo "== publishing $crate =="
-            cargo publish -p "$crate" || echo "$crate may already be published"
-            sleep 30
-          done
-        continue-on-error: true
 
-  publish-npm:
-    name: Publish to npm
-    needs: release
+  npm:
+    name: Publish npm
+    needs: [github-release, version]
+    if: needs.version.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
-    if: "!contains(needs.release.outputs.version, '-')"
+    permissions:
+      contents: read
+      id-token: write # npm provenance
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-      - name: Publish platform packages
+          path: dist
+          merge-multiple: true
+      - name: Assemble packages
+        run: node scripts/npm-assemble.mjs "${{ needs.version.outputs.version }}" dist build/npm
+      - name: Publish platform packages, then the wrapper
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          VERSION="${{ needs.release.outputs.version }}"
-          declare -A PLATFORMS=(
-            ["linux-x86_64"]="linux-x64:tar.gz"
-            ["linux-arm64"]="linux-arm64:tar.gz"
-            ["darwin-x86_64"]="darwin-x64:tar.gz"
-            ["darwin-arm64"]="darwin-arm64:tar.gz"
-            ["windows-x86_64"]="win32-x64:zip"
-          )
-          for build_name in "${!PLATFORMS[@]}"; do
-            IFS=':' read -r npm_platform ext <<< "${PLATFORMS[$build_name]}"
-            pkg_name="@claudeskillspro/serum-${npm_platform}"
-            pkg_dir="packages/npm/serum-${npm_platform}"
-            artifact_dir="artifacts/serum-${build_name}"
-            if [ ! -d "$artifact_dir" ]; then
-              echo "Skipping $pkg_name (no artifact)"; continue
-            fi
-            mkdir -p "${pkg_dir}/bin"
-            if [ "$ext" = "zip" ]; then
-              unzip -q "${artifact_dir}/serum-${build_name}.zip" -d "${pkg_dir}/bin"
-            else
-              tar -xzf "${artifact_dir}/serum-${build_name}.tar.gz" -C "${pkg_dir}/bin"
-            fi
-            npm_os="${npm_platform%-*}"; npm_arch="${npm_platform##*-}"
-            cat > "${pkg_dir}/package.json" << EOF
-          {
-            "name": "${pkg_name}",
-            "version": "${VERSION}",
-            "description": "serum binary for ${npm_platform}",
-            "license": "MIT",
-            "repository": { "type": "git", "url": "https://github.com/claudeskillspro/serum.git" },
-            "os": ["${npm_os}"],
-            "cpu": ["${npm_arch}"],
-            "files": ["bin"]
-          }
-          EOF
-            (cd "${pkg_dir}" && npm publish --access public || echo "Failed to publish ${pkg_name}")
-            echo "Published ${pkg_name}"
+          set -euo pipefail
+          for dir in build/npm/serum-*; do
+            (cd "$dir" && npm publish --access public --provenance)
           done
-      - name: Build and publish main package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        working-directory: packages/npm/serum
-        run: |
-          npm version ${{ needs.release.outputs.version }} --no-git-tag-version --allow-same-version
-          npm install
-          npm run build || true
-          npm publish --access public || echo "Failed to publish main package"
+          (cd build/npm/serum && npm publish --access public --provenance)

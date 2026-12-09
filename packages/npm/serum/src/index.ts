@@ -15,6 +15,10 @@ function resolvePackage(packageName: string): string | null {
 }
 
 function getBinaryPath(): string {
+  // Escape hatch for local builds and unusual platforms.
+  const override = process.env.SERUM_BINARY;
+  if (override) return override;
+
   const platform = PLATFORMS[process.platform];
   const arch = ARCHS[process.arch];
 
@@ -24,7 +28,7 @@ function getBinaryPath(): string {
     process.exit(1);
   }
 
-  const packageName = `@claudeskillspro/serum-${platform}-${arch}`;
+  const packageName = `@agentskillspro/serum-${platform}-${arch}`;
   const binaryName = process.platform === "win32" ? "serum.exe" : "serum";
 
   const packagePath = resolvePackage(packageName);
@@ -42,7 +46,7 @@ function getBinaryPath(): string {
   }
 
   console.error(`serum binary not found for ${platform}-${arch}.`);
-  console.error("Try reinstalling:  npm uninstall @claudeskillspro/serum && npm install @claudeskillspro/serum");
+  console.error("Try reinstalling:  npm uninstall @agentskillspro/serum && npm install @agentskillspro/serum");
   console.error("Or install via cargo:  cargo install serum-cli");
   process.exit(1);
 }
