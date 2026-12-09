@@ -89,7 +89,9 @@ pub async fn check_all() -> Vec<Status> {
                     let detail = if pick.is_some() {
                         format!("running at {base} ({} model(s) installed)", models.len())
                     } else {
-                        format!("running at {base}, but no models pulled — try `ollama pull llama3.2`")
+                        format!(
+                            "running at {base}, but no models pulled — try `ollama pull llama3.2`"
+                        )
                     };
                     out.push(Status {
                         provider: name,
