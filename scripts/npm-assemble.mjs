@@ -73,17 +73,32 @@ if (missing.length && !process.env.SERUM_ALLOW_PARTIAL) {
   throw new Error(`no release archive for: ${missing.join(", ")}`);
 }
 
-const wrapperOut = join(outDir, "serum");
-cpSync(wrapperSrc, wrapperOut, {
+// Build the wrapper reproducibly: in a scratch copy without the (not yet
+// published) platform optionalDependencies, installed from the committed
+// build lockfile with `npm ci`.
+const buildDir = join(outDir, ".build");
+cpSync(wrapperSrc, buildDir, {
   recursive: true,
   filter: (src) => !src.includes("node_modules") && !src.endsWith("/dist"),
 });
+const buildPkg = { ...wrapperPkg };
+delete buildPkg.optionalDependencies;
+writeFileSync(join(buildDir, "package.json"), JSON.stringify(buildPkg, null, 2) + "\n");
+cpSync(join(wrapperSrc, "package-lock.build.json"), join(buildDir, "package-lock.json"));
+execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: buildDir, stdio: "inherit" });
+execFileSync("npm", ["run", "build"], { cwd: buildDir, stdio: "inherit" });
+
+const wrapperOut = join(outDir, "serum");
+mkdirSync(wrapperOut, { recursive: true });
+for (const f of ["README.md"]) cpSync(join(wrapperSrc, f), join(wrapperOut, f));
+cpSync(join(buildDir, "dist"), join(wrapperOut, "dist"), { recursive: true });
 const pkg = { ...wrapperPkg, version };
+delete pkg.devDependencies;
+delete pkg.scripts;
 pkg.optionalDependencies = Object.fromEntries(
   Object.keys(wrapperPkg.optionalDependencies).map((n) => [n, version]),
 );
 writeFileSync(join(wrapperOut, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
 cpSync(join(root, "LICENSE"), join(wrapperOut, "LICENSE"));
-execFileSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts"], { cwd: wrapperOut, stdio: "inherit" });
-execFileSync("npm", ["run", "build"], { cwd: wrapperOut, stdio: "inherit" });
+rmSync(buildDir, { recursive: true, force: true });
 console.log(`assembled ${pkg.name}@${version}`);

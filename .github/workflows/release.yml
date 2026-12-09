@@ -2,10 +2,12 @@ name: Release
 
 # Push a tag `vX.Y.Z` (matching the workspace version in Cargo.toml) to:
 #   1. run the full CI suite,
-#   2. build static binaries for 5 platforms + SHA256SUMS and attach them to a GitHub Release,
+#   2. build static binaries for 5 platforms + SHA256SUMS and attach them to a DRAFT GitHub Release,
 #   3. publish the crates to crates.io (needs secret CARGO_REGISTRY_TOKEN),
-#   4. publish the npm wrapper + platform packages (needs secret NPM_TOKEN).
-# Every step fails loudly: a partial release shows up red, never green.
+#   4. publish the npm wrapper + platform packages (needs secret NPM_TOKEN),
+#   5. publish the GitHub Release only once every registry publish succeeded.
+# Every step fails loudly, and re-running a failed release is safe: crates and
+# npm packages already published at this version are skipped.
 
 on:
   push:
@@ -112,6 +114,7 @@ jobs:
           files: dist/*
           generate_release_notes: true
           fail_on_unmatched_files: true
+          draft: true
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
 
   crates-io:
@@ -122,8 +125,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Publishes every crate without `publish = false`, in dependency order.
-      - run: cargo publish --workspace --locked
+      # Every publishable crate in dependency order; skips versions already on
+      # crates.io so a partial release can be re-run.
+      - run: bash scripts/publish-crates.sh
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
@@ -152,7 +156,28 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          for dir in build/npm/serum-*; do
-            (cd "$dir" && npm publish --access public --provenance)
-          done
-          (cd build/npm/serum && npm publish --access public --provenance)
+          publish() {
+            local dir=$1 name version
+            name=$(node -p "require('./$dir/package.json').name")
+            version=$(node -p "require('./$dir/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm, skipping"
+            else
+              (cd "$dir" && npm publish --access public --provenance)
+            fi
+          }
+          for dir in build/npm/serum-*; do publish "$dir"; done
+          publish build/npm/serum
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [github-release, crates-io, npm, version]
+    # Prereleases skip the registries; publish the release as long as nothing failed.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: gh release edit "v${{ needs.version.outputs.version }}" --draft=false -R "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

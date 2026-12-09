@@ -4,6 +4,7 @@ use thiserror::Error;
 
 /// Errors raised by [`crate::LlmClient`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum LlmError {
     /// The `provider/` prefix of a model string is not in the registry.
     #[error("unknown provider `{0}` (see LlmClient::supported_providers())")]

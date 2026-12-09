@@ -25,6 +25,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - name: README images and badges resolve
+        run: python3 scripts/check-readme-images.py --remote
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy -p serum-cli --no-default-features --locked -- -D warnings
 

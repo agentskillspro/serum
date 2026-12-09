@@ -15,6 +15,7 @@ use crate::score::{literal_match, literal_recall};
 /// and scoring nuance. Mirrors the `serum-rs` glossary "Probe family" list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ProbeFamily {
     /// Summarize / compress / condense.
     Compression,
@@ -82,6 +83,46 @@ pub struct Probe {
     /// Optional precomputed embedding of the expected output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f64>>,
+}
+
+impl Probe {
+    /// A probe with an id, an instruction and the reference answer. Use the
+    /// `with_*` methods for the rest, so code keeps compiling when optional
+    /// fields are added.
+    ///
+    /// ```
+    /// # use serum_core::{Probe, ProbeFamily};
+    /// let p = Probe::new("s1", "Can I return opened headphones?", "No.")
+    ///     .with_family(ProbeFamily::Qa);
+    /// assert_eq!(p.family, ProbeFamily::Qa);
+    /// ```
+    pub fn new(
+        id: impl Into<String>,
+        instruction: impl Into<String>,
+        expected_output: impl Into<String>,
+    ) -> Self {
+        Probe {
+            id: id.into(),
+            instruction: instruction.into(),
+            input: None,
+            expected_output: expected_output.into(),
+            family: ProbeFamily::default(),
+            domain_keywords: Vec::new(),
+            embedding: None,
+        }
+    }
+
+    /// Set the input the instruction operates on.
+    pub fn with_input(mut self, input: impl Into<String>) -> Self {
+        self.input = Some(input.into());
+        self
+    }
+
+    /// Set the probe family.
+    pub fn with_family(mut self, family: ProbeFamily) -> Self {
+        self.family = family;
+        self
+    }
 }
 
 /// A capability bundle in the native Claude `SKILL.md` format.

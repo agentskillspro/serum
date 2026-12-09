@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "child_process";
+import { spawn } from "child_process";
 import { existsSync } from "fs";
 import { join, dirname } from "path";
 
@@ -53,17 +53,33 @@ function getBinaryPath(): string {
 
 function main(): void {
   const binaryPath = getBinaryPath();
-  const args = process.argv.slice(2);
-  const result = spawnSync(binaryPath, args, { stdio: "inherit", shell: false });
+  const child = spawn(binaryPath, process.argv.slice(2), { stdio: "inherit", shell: false });
 
-  if (result.error) {
-    const code = (result.error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") console.error(`Failed to execute serum: binary not found at ${binaryPath}`);
-    else if (code === "EACCES") console.error(`Failed to execute serum: permission denied for ${binaryPath}`);
-    else console.error(`Failed to execute serum: ${result.error.message}`);
-    process.exit(1);
+  // Forward termination to serum so stopping the wrapper never leaves it
+  // running (it may be in the middle of paid provider calls).
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const sig of signals) {
+    process.on(sig, () => {
+      if (!child.killed) child.kill(sig);
+    });
   }
-  process.exit(result.status ?? 1);
+
+  child.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") console.error(`Failed to execute serum: binary not found at ${binaryPath}`);
+    else if (err.code === "EACCES") console.error(`Failed to execute serum: permission denied for ${binaryPath}`);
+    else console.error(`Failed to execute serum: ${err.message}`);
+    process.exit(1);
+  });
+
+  child.on("exit", (code, signal) => {
+    if (signal) {
+      // Re-raise the same signal so callers (shells, CI) see how it ended.
+      for (const sig of signals) process.removeAllListeners(sig);
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 1);
+  });
 }
 
 main();

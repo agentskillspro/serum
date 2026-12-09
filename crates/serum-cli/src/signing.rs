@@ -24,27 +24,55 @@ pub fn key_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("signing.key"))
 }
 
-/// Write `contents` to `path` with owner-only permissions from the start.
+/// Write a secret (credential or signing key) so that only the owner can
+/// read it, atomically:
+///
+/// - the content goes to a new 0600 temp file in the same directory, which is
+///   then renamed over the target — an existing file with looser permissions
+///   is replaced, never reused, and an interrupted write leaves the old file;
+/// - a symlink at the target is refused rather than followed.
+///
+/// On Windows the file inherits the user profile's ACL (per-user by default).
 pub fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    use std::io::Write as _;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!(
+                "refusing to write a secret through the symlink {}; replace it with a regular file",
+                path.display()
+            );
+        }
     }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "secret".into());
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("writing {}", path.display()))?;
-        f.write_all(contents.as_bytes())?;
+        options.mode(0o600);
     }
-    #[cfg(not(unix))]
-    std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    let result = (|| -> Result<()> {
+        let mut f = options
+            .open(&tmp)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Load the signing key: `SERUM_SIGNING_KEY`, then the key file.
@@ -166,6 +194,48 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_tightens_an_existing_loose_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile_dir();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, "old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&p, "token = \"x\"").unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "token = \"x\"");
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1, "temp file left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_refuses_symlinks() {
+        let dir = tempfile_dir();
+        let target = dir.join("elsewhere.txt");
+        std::fs::write(&target, "keep me").unwrap();
+        let link = dir.join("signing.key");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(write_private(&link, "secret").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+    }
+
+    #[cfg(unix)]
+    fn tempfile_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "serum-wp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
 
     #[test]
     fn timestamp_is_rfc3339_shaped() {

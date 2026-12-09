@@ -11,6 +11,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p serum-wasm --target wasm32-unknown-unknown
 cargo deny check                                         # supply chain (optional locally)
 bash scripts/npm-smoke.sh                                # npm wrapper end to end
+python3 scripts/check-readme-images.py --remote          # README screenshots and badges resolve
 ```
 
 Tests never call real providers. HTTP behavior is covered with `wiremock`, and CLI tests run the
@@ -39,5 +40,10 @@ Add one `ProviderSpec` entry to `crates/serum-llm/src/registry.rs` and a wire te
 1. Update `CHANGELOG.md` and bump `version` in the root `Cargo.toml` (and the internal
    dependency versions next to it).
 2. Merge to `main`, then tag: `git tag v0.1.1 && git push origin v0.1.1`.
-3. The `Release` workflow runs CI, builds binaries, creates the GitHub Release, and publishes
-   crates.io (`CARGO_REGISTRY_TOKEN`) and npm (`NPM_TOKEN`).
+3. The `Release` workflow runs CI, builds binaries into a draft GitHub Release, publishes
+   crates.io (`CARGO_REGISTRY_TOKEN`) and npm (`NPM_TOKEN`), then publishes the release. If a
+   step fails, fix it and re-run the workflow: versions already on crates.io / npm are skipped.
+4. After the first publish, switch the README's static install badges to live version badges
+   (`img.shields.io/crates/v/serum-cli`, `img.shields.io/npm/v/@agentskillspro/serum`);
+   `scripts/check-readme-images.py --remote` fails on badges that render "not found".
+5. Bump the serum revision the website builds against (see that repo's README).

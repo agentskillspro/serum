@@ -35,14 +35,26 @@ use thiserror::Error;
 
 /// Errors raised while running an assessment.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum EngineError {
-    /// The candidate failed to produce a response for a probe.
+    /// A candidate failed to produce a response for a probe.
     #[error("candidate failed on probe {probe_id}: {message}")]
     Candidate {
         /// The probe that failed.
         probe_id: String,
         /// The failure detail.
         message: String,
+    },
+
+    /// A model candidate's provider call failed; `source` keeps the typed
+    /// [`serum_llm::LlmError`] (missing key, rate limit, timeout, …).
+    #[error("candidate failed on probe {probe_id}: {source}")]
+    Provider {
+        /// The probe that failed.
+        probe_id: String,
+        /// The provider error.
+        #[source]
+        source: serum_llm::LlmError,
     },
 
     /// The examiner failed to grade a response.
@@ -194,9 +206,9 @@ impl Candidate for LlmCandidate {
             .client
             .complete(&self.model, &messages)
             .await
-            .map_err(|e| EngineError::Candidate {
+            .map_err(|source| EngineError::Provider {
                 probe_id: probe.id.clone(),
-                message: e.to_string(),
+                source,
             })?;
         Ok(completion.text)
     }
@@ -280,35 +292,35 @@ impl<E: Examiner> Engine<E> {
         let total = psyche.probes.len();
         let done = std::sync::atomic::AtomicUsize::new(0);
 
+        // Collect futures first so the stream's future stays `Send` (see the
+        // `assess_future_is_send` test), then run them unordered: a slow
+        // probe never holds a free slot hostage. Order is restored by index.
         let done = &done;
         let futs: Vec<_> = psyche
             .probes
             .iter()
-            .map(|probe| async move {
+            .enumerate()
+            .map(|(i, probe)| async move {
                 let outcome = self.run_probe(probe, candidate).await;
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 if let Some(progress) = &self.progress {
                     progress(n, total);
                 }
-                outcome.map_err(|e| (probe, e))
+                (i, outcome)
             })
             .collect();
-        let raw: Vec<_> = stream::iter(futs)
-            .buffered(self.concurrency)
-            .collect()
-            .await;
-        let outcomes: Vec<Result<ProbeResult, EngineError>> = raw
-            .into_iter()
-            .map(|r| match r {
-                Ok(result) => Ok(result),
-                Err((probe, e)) if !self.fail_fast => {
-                    Ok(ProbeResult::errored(probe, e.to_string()))
-                }
-                Err((_, e)) => Err(e),
-            })
-            .collect();
-
-        let results = outcomes.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let mut pending = stream::iter(futs).buffer_unordered(self.concurrency);
+        let mut slots: Vec<Option<ProbeResult>> = vec![None; total];
+        while let Some((i, outcome)) = pending.next().await {
+            slots[i] = Some(match outcome {
+                Ok(result) => result,
+                // Dropping `pending` cancels every probe still in flight.
+                Err(e) if self.fail_fast => return Err(e),
+                Err(e) => ProbeResult::errored(&psyche.probes[i], e.to_string()),
+            });
+        }
+        drop(pending);
+        let results: Vec<ProbeResult> = slots.into_iter().flatten().collect();
 
         let mut assessment =
             Assessment::compute(&psyche.name, &psyche.version, candidate_id, results);
@@ -436,7 +448,13 @@ mod tests {
         let cand = LlmCandidate::from_env("bogus/model");
         let probe = &demo_psyche().probes[0];
         let err = cand.respond(probe).await.unwrap_err();
-        assert!(matches!(err, EngineError::Candidate { .. }));
+        assert!(matches!(
+            err,
+            EngineError::Provider {
+                source: serum_llm::LlmError::UnknownProvider(_),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -490,6 +508,61 @@ mod tests {
         );
         assert!(a.notes[0].contains("1 of 2 probes errored"));
         assert_eq!(a.mode, RunMode::Live);
+    }
+
+    /// Fails on its first probe; every other probe is slow and counted.
+    struct FirstFailsRestSlow {
+        started: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Candidate for FirstFailsRestSlow {
+        async fn respond(&self, probe: &Probe) -> Result<String, EngineError> {
+            self.started
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if probe.id == "p1" {
+                return Err(EngineError::Candidate {
+                    probe_id: probe.id.clone(),
+                    message: "boom".into(),
+                });
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            Ok(probe.expected_output.clone())
+        }
+    }
+
+    fn many_probes(n: usize) -> Psyche {
+        let mut p = demo_psyche();
+        let template = p.probes[0].clone();
+        p.probes = (1..=n)
+            .map(|i| Probe {
+                id: format!("p{i}"),
+                ..template.clone()
+            })
+            .collect();
+        p
+    }
+
+    #[tokio::test]
+    async fn fail_fast_stops_immediately_and_cancels_the_rest() {
+        let cand = FirstFailsRestSlow {
+            started: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let engine = Engine::new(MockExaminer::new())
+            .with_concurrency(2)
+            .fail_fast(true);
+        let t = std::time::Instant::now();
+        let err = engine
+            .assess(&many_probes(10), &cand, "c")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Candidate { .. }));
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "waited for slow probes"
+        );
+        // Only the first window of probes was ever started.
+        assert!(cand.started.load(std::sync::atomic::Ordering::SeqCst) <= 3);
     }
 
     #[tokio::test]

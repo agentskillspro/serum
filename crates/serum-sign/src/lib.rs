@@ -24,7 +24,7 @@
 //! The crate is wasm-compatible with `default-features = false` (verification
 //! only, no OS randomness needed).
 
-use ed25519_dalek::{Signer, Verifier};
+use ed25519_dalek::Signer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -38,6 +38,7 @@ pub const ALG: &str = "ed25519";
 
 /// Errors raised while signing or verifying.
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignError {
     /// The envelope's `format` is not one this version understands.
     #[error("unsupported envelope format `{0}` (expected `{FORMAT}`)")]
@@ -54,6 +55,10 @@ pub enum SignError {
     /// The `key_id` does not match the embedded public key.
     #[error("key id does not match the embedded public key")]
     KeyIdMismatch,
+    /// The embedded public key is a small-order ("weak") key, which cannot
+    /// make a signature tamper-evident.
+    #[error("the signing key is a weak (small-order) key and cannot be trusted")]
+    WeakKey,
     /// The envelope was signed by a different key than the one expected.
     #[error("signed by a different key (expected {expected}, found {found})")]
     WrongSigner {
@@ -171,27 +176,41 @@ impl SignedEnvelope {
         }
         let public = ed25519_dalek::VerifyingKey::from_bytes(&pk_bytes)
             .map_err(|_| SignError::Malformed("public key"))?;
+        // Small-order ("weak") keys can validate one signature for many
+        // messages, which would make a scorecard editable without detection.
+        if public.is_weak() {
+            return Err(SignError::WeakKey);
+        }
         let sig_bytes =
             decode_hex::<64>(&self.signature.value).ok_or(SignError::Malformed("signature"))?;
         let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
         let message = canonical_bytes(&self.payload)?;
         public
-            .verify(&message, &sig)
+            .verify_strict(&message, &sig)
             .map_err(|_| SignError::BadSignature)
     }
 
     /// [`SignedEnvelope::verify`], and also require that the signer is the
-    /// holder of `public_key_hex` (or of the key whose `key_id` is given).
+    /// holder of `public_key_or_id`.
+    ///
+    /// Pass the full 64-hex-character public key for a full-strength check:
+    /// the key bytes are compared directly. A 16-character key id is also
+    /// accepted as a convenience, but it is a 64-bit fingerprint and so a
+    /// weaker guarantee.
     pub fn verify_with_key(&self, public_key_or_id: &str) -> Result<(), SignError> {
         self.verify()?;
         let wanted = public_key_or_id.trim().to_ascii_lowercase();
-        let expected_id = match decode_hex::<32>(&wanted) {
-            Some(pk) => key_id_for(&pk),
-            None => wanted,
+        let matches = match decode_hex::<32>(&wanted) {
+            Some(pk) => decode_hex::<32>(&self.signature.public_key) == Some(pk),
+            None => wanted == self.signature.key_id,
         };
-        if expected_id != self.signature.key_id {
+        if !matches {
+            let expected = match decode_hex::<32>(&wanted) {
+                Some(pk) => key_id_for(&pk),
+                None => wanted,
+            };
             return Err(SignError::WrongSigner {
-                expected: expected_id,
+                expected,
                 found: self.signature.key_id.clone(),
             });
         }
@@ -199,10 +218,36 @@ impl SignedEnvelope {
     }
 }
 
+/// The largest integer JSON numbers can carry exactly (2^53 - 1). RFC 8785
+/// serializes numbers as IEEE-754 doubles, so larger integers would be
+/// rounded and two different payloads could share one signature.
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 /// The RFC 8785 (JCS) canonical serialization of `value` — the exact bytes
-/// that are signed.
+/// that are signed. Fails on integers outside ±[`MAX_SAFE_INTEGER`]; carry
+/// such identifiers as strings.
 pub fn canonical_bytes(value: &Value) -> Result<Vec<u8>, SignError> {
+    check_numbers(value)?;
     serde_json_canonicalizer::to_vec(value).map_err(|e| SignError::Canonicalize(e.to_string()))
+}
+
+fn check_numbers(value: &Value) -> Result<(), SignError> {
+    match value {
+        Value::Number(n) => {
+            let unsafe_int = n.as_u64().is_some_and(|v| v > MAX_SAFE_INTEGER)
+                || n.as_i64()
+                    .is_some_and(|v| v.unsigned_abs() > MAX_SAFE_INTEGER);
+            if unsafe_int {
+                return Err(SignError::Canonicalize(format!(
+                    "integer {n} cannot be represented exactly; use a string"
+                )));
+            }
+            Ok(())
+        }
+        Value::Array(items) => items.iter().try_for_each(check_numbers),
+        Value::Object(map) => map.values().try_for_each(check_numbers),
+        _ => Ok(()),
+    }
 }
 
 /// Lower-case hex `sha256` of `bytes` — used for battery fingerprints.
@@ -339,6 +384,53 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn weak_identity_key_is_rejected() {
+        // The identity point (y = 1) is a small-order key: with the signature
+        // (R = identity, s = 0) it "verifies" any message under plain verify.
+        let mut pk = [0u8; 32];
+        pk[0] = 1;
+        let mut sig = [0u8; 64];
+        sig[0] = 1;
+        for aq in [12.0, 99.0] {
+            let env = SignedEnvelope {
+                format: FORMAT.into(),
+                payload: json!({ "aq": aq }),
+                signature: Signature {
+                    alg: ALG.into(),
+                    key_id: key_id_for(&pk),
+                    public_key: encode_hex(&pk),
+                    value: encode_hex(&sig),
+                },
+            };
+            assert!(
+                matches!(env.verify(), Err(SignError::WeakKey)),
+                "weak key accepted for aq {aq}"
+            );
+        }
+    }
+
+    #[test]
+    fn large_integers_cannot_be_signed_or_verified() {
+        let key = fixed_key();
+        assert!(SignedEnvelope::sign(json!({ "id": 9_007_199_254_740_993u64 }), &key).is_err());
+        assert!(SignedEnvelope::sign(json!({ "id": -9_007_199_254_740_993i64 }), &key).is_err());
+        let mut env = SignedEnvelope::sign(json!({ "id": 1 }), &key).unwrap();
+        env.payload = json!({ "id": 9_007_199_254_740_993u64 });
+        assert!(env.verify().is_err());
+        assert!(SignedEnvelope::sign(json!({ "id": MAX_SAFE_INTEGER }), &key).is_ok());
+    }
+
+    #[test]
+    fn full_key_pinning_compares_key_bytes() {
+        let key = fixed_key();
+        let env = SignedEnvelope::sign(json!({ "aq": 1.0 }), &key).unwrap();
+        env.verify_with_key(&key.public_key_hex().to_uppercase())
+            .unwrap();
+        let other = SigningKey::from_hex(&"0a".repeat(32)).unwrap();
+        assert!(env.verify_with_key(&other.public_key_hex()).is_err());
     }
 
     #[cfg(feature = "keygen")]

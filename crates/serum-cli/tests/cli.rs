@@ -486,7 +486,9 @@ fn cmd_failures_and_timeouts_are_recorded_or_fatal() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success());
+    // The report is still written, but a run where nothing was scored fails.
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was scored"));
     let v = stdout_json(&out.stdout);
     assert_eq!(v["errors"], 3);
     assert!(v["probe_results"][0]["error"]
@@ -499,6 +501,300 @@ fn cmd_failures_and_timeouts_are_recorded_or_fatal() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("exited with"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cmd_timeout_kills_the_whole_process_tree() {
+    let env = Env::new();
+    // The shell starts a background child and waits on it; killing only the
+    // shell would leave `sleep` running.
+    let started = std::time::Instant::now();
+    env.serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "-j",
+            "1",
+            "--cmd-timeout",
+            "1",
+            "--cmd",
+        ])
+        .arg("sleep 600 & echo $! >> pids.txt; wait")
+        .assert()
+        .failure();
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    let pids = std::fs::read_to_string(env.path("pids.txt")).unwrap();
+    for pid in pids.split_whitespace() {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "background child {pid} survived the timeout");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cmd_that_never_reads_stdin_still_times_out() {
+    let env = Env::new();
+    // A probe input far larger than a pipe buffer, and a command that never
+    // reads it: the deadline must still apply to feeding stdin.
+    let big = "x".repeat(4 << 20);
+    let battery = serde_json::json!({
+        "name": "Big", "version": "1",
+        "probes": [{ "id": "b1", "instruction": "Echo", "input": big, "expected_output": "ok" }]
+    });
+    env.write("big.json", &battery.to_string());
+    let started = std::time::Instant::now();
+    let out = env
+        .serum()
+        .args([
+            "assess",
+            "big.json",
+            "--offline",
+            "--json",
+            "--cmd-timeout",
+            "1",
+            "--cmd",
+            "sleep 30",
+        ])
+        .output()
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("timed out"));
+}
+
+#[cfg(unix)]
+#[test]
+fn chatty_commands_are_bounded_not_blocking() {
+    let env = Env::new();
+    // Writes 8 MB before (never) reading stdin: must not deadlock.
+    let out = env
+        .serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "--json",
+            "--cmd-timeout",
+            "20",
+            "--cmd",
+        ])
+        .arg("head -c 8388608 /dev/zero | tr '\\0' a; cat >/dev/null")
+        .output()
+        .unwrap();
+    let v = stdout_json(&out.stdout);
+    assert_eq!(v["errors"], 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let answer = v["probe_results"][0]["response"].as_str().unwrap();
+    assert!(
+        answer.len() <= 1 << 20,
+        "answer not bounded: {}",
+        answer.len()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn gates_fail_partial_runs_unless_allowed() {
+    let env = Env::new();
+    // Answers p1 and p3; errors on p2.
+    let agent = script(
+        &env,
+        "partial.sh",
+        r#"cat >/dev/null
+case "$SERUM_PROBE_ID" in
+  p2) exit 4 ;;
+  p1) echo "pure wasm-able AQ scoring and domain types" ;;
+  *)  echo "the encoded behavioral profile of a domain" ;;
+esac"#,
+    );
+    env.serum()
+        .args(["assess", "demo", "--offline", "--min-aq", "50", "--cmd"])
+        .arg(&agent)
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("on 2 of 3 probes (1 errored)"));
+    env.serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "--min-aq",
+            "50",
+            "--allow-partial",
+            "--cmd",
+        ])
+        .arg(&agent)
+        .assert()
+        .success();
+}
+
+// --- run plan / gate policy --------------------------------------------------------------
+
+#[test]
+fn dry_run_validates_and_prints_the_plan_without_calling_anything() {
+    let env = Env::new();
+    env.serum()
+        .args([
+            "compare",
+            "legal",
+            "-m",
+            "openai/gpt-4o-mini",
+            "-m",
+            "anthropic/claude-sonnet-5-5",
+            "--judge",
+            "gemini/gemini-2.5-flash",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Plan (dry run"))
+        .stdout(predicate::str::contains(
+            "openai/gpt-4o-mini → api.openai.com",
+        ))
+        .stdout(predicate::str::contains(
+            "gemini/gemini-2.5-flash → generativelanguage.googleapis.com",
+        ))
+        .stdout(predicate::str::contains("reference answer"))
+        .stdout(predicate::str::contains(
+            "warning: `openai/gpt-4o-mini` is not ready",
+        ));
+    // Every model string is checked, not just the first one.
+    env.serum()
+        .args([
+            "compare",
+            "legal",
+            "-m",
+            "openai/gpt-4o-mini",
+            "-m",
+            "google/gemini-pro",
+            "--dry-run",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "`google/gemini-pro` is not a provider/model string",
+        ));
+    env.serum()
+        .args([
+            "assess",
+            "legal",
+            "-m",
+            "openai/x",
+            "--judge",
+            "nope",
+            "--dry-run",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "`nope` is not a provider/model string",
+        ));
+}
+
+#[test]
+fn runs_announce_where_data_goes() {
+    Env::new()
+        .serum()
+        .args(["assess", "demo", "--offline"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "serum: Dev-Tools Demo (3 probes) · candidate built-in mock",
+        ));
+}
+
+#[test]
+fn min_aq_must_be_a_real_threshold() {
+    let env = Env::new();
+    for bad in ["NaN", "-1", "101", "inf", "abc"] {
+        env.serum()
+            .args(["assess", "demo", "--offline"])
+            .arg(format!("--min-aq={bad}"))
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--min-aq"));
+    }
+}
+
+#[test]
+fn gates_refuse_to_pass_on_a_mock() {
+    let env = Env::new();
+    // No keys: the auto-selected candidate would be the mock.
+    env.serum()
+        .args(["assess", "legal", "--min-aq", "80"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--min-aq needs a real candidate"));
+    // A real (replayed) candidate but no judge available: refuse the silent mock judge…
+    let good = demo_answers(&env, true);
+    env.serum()
+        .args(["assess", "demo", "--min-aq", "50", "--responses"])
+        .arg(&good)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--min-aq needs a real judge"));
+    // …unless the deterministic judge is chosen on purpose.
+    env.serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "--min-aq",
+            "50",
+            "--responses",
+        ])
+        .arg(&good)
+        .assert()
+        .success();
+}
+
+#[test]
+fn report_rejects_corrupt_and_mixed_scorecards() {
+    let env = Env::new();
+    let good = demo_answers(&env, true);
+    env.serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "--json",
+            "--out",
+            "demo.json",
+            "--responses",
+        ])
+        .arg(&good)
+        .assert()
+        .success();
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(env.path("demo.json")).unwrap()).unwrap();
+    v["errors"] = serde_json::json!(1);
+    env.write("corrupt.json", &v.to_string());
+    env.serum()
+        .args(["report", "corrupt.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid scorecard"));
+
+    env.serum()
+        .args([
+            "assess",
+            "finance",
+            "--offline",
+            "--json",
+            "--out",
+            "fin.json",
+        ])
+        .assert()
+        .success();
+    env.serum()
+        .args(["report", "demo.json", "fin.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("different batteries"));
 }
 
 // --- compare --------------------------------------------------------------------------

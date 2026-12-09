@@ -84,6 +84,8 @@ fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent(concat!("serum/", env!("CARGO_PKG_VERSION")))
+        // The bearer token must only ever go to the configured API host.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("building HTTP client")
 }
@@ -95,9 +97,11 @@ async fn decode(resp: reqwest::Response, what: &str) -> Result<Value> {
         bail!("{what}: not signed in or the key was revoked — run `serum login`");
     }
     if !status.is_success() {
-        let mut body = body;
-        body.truncate(300);
-        bail!("{what}: the API returned HTTP {status}: {body}");
+        let mut end = body.len().min(300);
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        bail!("{what}: the API returned HTTP {status}: {}", &body[..end]);
     }
     serde_json::from_str(&body).with_context(|| format!("{what}: response is not JSON"))
 }
@@ -234,10 +238,15 @@ pub async fn whoami(json: bool) -> Result<()> {
 
 /// `serum publish <signed scorecard>`.
 pub async fn publish(file: &std::path::Path) -> Result<()> {
-    // Verify locally first: never upload something that would be rejected.
-    let (payload, key_id) = crate::signing::verify(file, None, None)?;
-    let raw = std::fs::read_to_string(file)?;
-    let envelope: Value = serde_json::from_str(&raw)?;
+    // Read once, verify that exact envelope, and upload the same bytes: never
+    // upload something different from what was checked.
+    let raw =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let envelope: serum_sign::SignedEnvelope = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not a signed serum scorecard", file.display()))?;
+    envelope.verify()?;
+    let payload = envelope.payload.clone();
+    let key_id = envelope.signature.key_id.clone();
     let tok = require_token()?;
     let resp = http()?
         .post(format!("{}/v1/serum/scorecards", api_url()))

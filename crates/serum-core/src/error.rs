@@ -4,6 +4,7 @@ use thiserror::Error;
 
 /// Errors raised by the pure scoring core.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CoreError {
     /// A vector operation received mismatched dimensions.
     #[error("vector dimension mismatch: {a} vs {b}")]

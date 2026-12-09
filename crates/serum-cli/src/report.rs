@@ -141,7 +141,7 @@ fn one_line(s: &str, max: usize) -> String {
 /// The terminal scorecard.
 pub fn text(a: &Assessment, style: Style) -> String {
     let mut o = String::new();
-    let scored = a.probe_results.len() - a.errors;
+    let scored = a.probe_results.len().saturating_sub(a.errors);
     let _ = writeln!(
         o,
         "{} {} v{}",
@@ -280,7 +280,7 @@ pub fn markdown(a: &Assessment) -> String {
     let _ = writeln!(
         o,
         "| Probes | {} scored, {} errored |\n",
-        a.probe_results.len() - a.errors,
+        a.probe_results.len().saturating_sub(a.errors),
         a.errors
     );
 
@@ -330,18 +330,21 @@ fn xml_escape(s: &str) -> String {
         .collect()
 }
 
-fn junit_suite(o: &mut String, a: &Assessment) {
+fn junit_suite(o: &mut String, a: &Assessment, min_aq: Option<f64>) {
+    let gate_failed = min_aq.is_some_and(|min| a.aq < min);
     let failures = a
         .probe_results
         .iter()
         .filter(|r| !r.is_error() && r.examiner_score.unwrap_or(0.0) < PROBE_PASS_SCORE)
-        .count();
+        .count()
+        + usize::from(gate_failed);
+    let tests = a.probe_results.len() + usize::from(min_aq.is_some());
     let _ = writeln!(
         o,
         "  <testsuite name=\"{} :: {}\" tests=\"{}\" failures=\"{}\" errors=\"{}\">",
         xml_escape(&a.psyche),
         xml_escape(&a.candidate),
-        a.probe_results.len(),
+        tests,
         failures,
         a.errors
     );
@@ -358,6 +361,24 @@ fn junit_suite(o: &mut String, a: &Assessment) {
         );
     }
     let _ = writeln!(o, "    </properties>");
+    // The gate itself is a test case, so a failing `--min-aq` always shows up
+    // in the report even when no single probe is below the per-probe bar.
+    if let Some(min) = min_aq {
+        let _ = write!(
+            o,
+            "    <testcase classname=\"gate\" name=\"{}\"",
+            xml_escape(&format!("AQ >= {min:.1}"))
+        );
+        if gate_failed {
+            let _ = writeln!(
+                o,
+                ">\n      <failure message=\"AQ {:.1} is below the required {min:.1}\"/>\n    </testcase>",
+                a.aq
+            );
+        } else {
+            let _ = writeln!(o, "/>");
+        }
+    }
     for r in &a.probe_results {
         let _ = write!(
             o,
@@ -388,24 +409,30 @@ fn junit_suite(o: &mut String, a: &Assessment) {
     let _ = writeln!(o, "  </testsuite>");
 }
 
-/// JUnit XML: one test case per probe; a probe fails below the pass score.
-pub fn junit(assessments: &[Assessment]) -> String {
+/// JUnit XML: one test case per probe (a probe fails when the judge scores it
+/// below [`PROBE_PASS_SCORE`]), plus one for the `--min-aq` gate when set.
+pub fn junit(assessments: &[Assessment], min_aq: Option<f64>) -> String {
     let mut o =
         String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"serum\">\n");
     for a in assessments {
-        junit_suite(&mut o, a);
+        junit_suite(&mut o, a, min_aq);
     }
     o.push_str("</testsuites>\n");
     o
 }
 
 /// Render one assessment in the given format.
-pub fn render(a: &Assessment, format: Format, style: Style) -> anyhow::Result<String> {
+pub fn render(
+    a: &Assessment,
+    format: Format,
+    style: Style,
+    min_aq: Option<f64>,
+) -> anyhow::Result<String> {
     Ok(match format {
         Format::Text => text(a, style),
         Format::Json => serde_json::to_string_pretty(a)? + "\n",
         Format::Markdown => markdown(a),
-        Format::Junit => junit(std::slice::from_ref(a)),
+        Format::Junit => junit(std::slice::from_ref(a), min_aq),
     })
 }
 
@@ -416,7 +443,12 @@ pub fn ranked(mut list: Vec<Assessment>) -> Vec<Assessment> {
 }
 
 /// Render a comparison of several candidates on the same battery.
-pub fn compare(list: &[Assessment], format: Format, style: Style) -> anyhow::Result<String> {
+pub fn compare(
+    list: &[Assessment],
+    format: Format,
+    style: Style,
+    min_aq: Option<f64>,
+) -> anyhow::Result<String> {
     let Some(first) = list.first() else {
         return Ok(String::new());
     };
@@ -428,7 +460,7 @@ pub fn compare(list: &[Assessment], format: Format, style: Style) -> anyhow::Res
                 "ranking": list,
             }))? + "\n"
         }
-        Format::Junit => junit(list),
+        Format::Junit => junit(list, min_aq),
         Format::Markdown => {
             let mut o = format!(
                 "## Serum comparison: {} v{}\n\n| # | Candidate | AQ | Verdict | Recall | Alignment | Errors | Mode |\n|---|---|---|---|---|---|---|---|\n",
@@ -539,10 +571,20 @@ mod tests {
 
     #[test]
     fn junit_counts_and_escapes() {
-        let x = junit(&[sample()]);
+        let x = junit(&[sample()], None);
         assert!(x.contains("tests=\"3\" failures=\"1\" errors=\"1\""), "{x}");
         assert!(x.contains("Demo &amp; &lt;Co&gt;"));
         assert!(x.contains("HTTP 500 &lt;boom&gt;"));
+    }
+
+    #[test]
+    fn junit_reports_the_gate_as_a_test_case() {
+        let x = junit(&[sample()], Some(80.0));
+        assert!(x.contains("tests=\"4\""), "{x}");
+        assert!(x.contains("name=\"AQ &gt;= 80.0\""), "{x}");
+        assert!(x.contains("is below the required 80.0"), "{x}");
+        let pass = junit(&[sample()], Some(10.0));
+        assert!(!pass.contains("is below the required"));
     }
 
     #[test]

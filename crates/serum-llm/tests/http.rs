@@ -273,3 +273,89 @@ async fn ollama_without_key_sends_no_auth() {
     let reqs = server.received_requests().await.unwrap();
     assert!(reqs[0].headers.get("authorization").is_none());
 }
+
+#[tokio::test]
+async fn redirects_are_not_followed_so_keys_stay_put() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(openai_ok("leaked")))
+        .expect(0)
+        .mount(&elsewhere)
+        .await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/v1/messages", elsewhere.uri())),
+        )
+        .mount(&provider)
+        .await;
+
+    let c = client_for("anthropic", &provider);
+    let err = c
+        .complete("anthropic/claude-test", &[ChatMessage::user("hi")])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LlmError::Api { status: 307, .. }), "{err:?}");
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn echoed_keys_are_redacted_from_error_bodies() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_string("{\"error\":\"invalid key test-key-123 for this project\"}"),
+        )
+        .mount(&server)
+        .await;
+    let c = client_for("openai", &server);
+    let err = c
+        .complete("openai/gpt-test", &[ChatMessage::user("q")])
+        .await
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(!text.contains("test-key-123"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+}
+
+#[tokio::test]
+async fn long_multibyte_error_bodies_do_not_panic() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("é".repeat(5000)))
+        .mount(&server)
+        .await;
+    let c = client_for("openai", &server);
+    let err = c
+        .complete("openai/gpt-test", &[ChatMessage::user("q")])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LlmError::Api { status: 400, .. }));
+}
+
+#[tokio::test]
+async fn gemini_sends_the_output_token_limit() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-test:generateContent"))
+        .and(body_partial_json(
+            json!({"generationConfig": {"maxOutputTokens": 77}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates": [{"content": {"parts": [{"text": "ok"}]}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = LlmClient::builder()
+        .api_key("gemini", "k-123456789")
+        .base_url("gemini", server.uri())
+        .max_tokens(77)
+        .build();
+    c.complete("gemini/gemini-test", &[ChatMessage::user("q")])
+        .await
+        .unwrap();
+}

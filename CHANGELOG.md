@@ -29,5 +29,34 @@ First public release.
 - Default Anthropic model is `claude-sonnet-5-5`.
 - OpenAI and Azure OpenAI requests use `max_completion_tokens`; Azure uses the `api-key` header.
 
+### Hardening from the pre-release review
+- `--dry-run` for `assess` / `compare`: validates the battery and every model string (candidates
+  and judge) and prints the plan, including which host receives what, without calling anything.
+  Every run also prints that plan to stderr before it starts.
+- CI gates are strict: `--min-aq` takes a finite 0–100, refuses the built-in mock candidate and an
+  automatically chosen mock judge, and fails runs where probes errored unless `--allow-partial`.
+  A run where every probe errored exits 1. JUnit output includes a test case for the gate.
+- `serum report` validates saved scorecards and refuses to rank different batteries together.
+- When every candidate is a local Ollama model, a local Ollama judge is preferred.
+- `--cmd`: one deadline covers writing the prompt, reading output and exit; stdin is fed while
+  both outputs are drained (no pipe deadlock); output is bounded; a timeout kills the process tree.
+- Engine: unordered bounded concurrency; `--fail-on-error` stops at the first error and cancels
+  in-flight probes.
+- Judge grades are parsed strictly; negative, out-of-range or ambiguous grades are rejected.
+- Provider client: redirects are never followed; body read timeouts are retried; error bodies are
+  clipped on UTF-8 boundaries with configured keys redacted; `Debug` never prints keys; Gemini
+  honours the output-token limit; Azure is ready only with `AZURE_API_BASE`.
+- Library API: provider failures keep their typed `LlmError` (`EngineError::Provider`,
+  `ExaminerError::Provider`); error enums, `Transport` and `ProbeFamily` are `#[non_exhaustive]`;
+  `Probe::new` / `with_input` / `with_family`.
+- npm wrapper forwards SIGINT/SIGTERM/SIGHUP to serum and re-raises signal exits; its build is
+  pinned by a committed lockfile. Releases stay drafts until crates.io and npm both succeed, and
+  re-running a partial release skips what is already published.
+
 ### Security
+- Signature verification is strict: weak (small-order) public keys are rejected, pinning a full
+  public key compares the key bytes, and integers beyond 2^53 are refused when signing or verifying.
+- Secrets (signing key, credentials) are written atomically to a new 0600 file, replacing any
+  looser existing file, and never through a symlink.
+- `publish` verifies and uploads the same in-memory envelope.
 - Gemini API keys are sent in the `x-goog-api-key` header instead of the URL, and transport errors never include request URLs.

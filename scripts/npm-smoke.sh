@@ -30,4 +30,17 @@ npm install --no-audit --no-fund "$work"/agentskillspro-serum-*-*.tgz "$work/$wr
 npx serum --version
 npx serum assess demo --offline | grep -q "MOCK MODE"
 npx serum batteries list | grep -q legal
+# Stopping the wrapper must stop serum too (signals are forwarded).
+./node_modules/.bin/serum assess demo --offline --cmd "sleep 30" --cmd-timeout 60 >/dev/null 2>&1 &
+wrapper=$!
+sleep 2
+serum_pid=$(pgrep -P "$wrapper" | head -1)
+[ -n "$serum_pid" ] || { echo "could not find serum under the wrapper"; exit 1; }
+kill -TERM "$wrapper"
+status=0; wait "$wrapper" || status=$?
+sleep 1
+if kill -0 "$serum_pid" 2>/dev/null; then
+  echo "serum ($serum_pid) kept running after the wrapper was terminated"; kill -9 "$serum_pid"; exit 1
+fi
+[ "$status" -eq 143 ] || { echo "expected exit 143 (SIGTERM), got $status"; exit 1; }
 echo "npm wrapper smoke test passed"

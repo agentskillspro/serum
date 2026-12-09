@@ -67,45 +67,92 @@ pub fn semantic_consistency(embeddings: &[Vec<f64>]) -> f64 {
     }
 }
 
-fn score_patterns() -> &'static [Regex; 4] {
-    static PATTERNS: OnceLock<[Regex; 4]> = OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        [
-            Regex::new(r"(?:score|rating|grade):\s*(\d+(?:\.\d+)?)\s*(?:/\s*10)?").unwrap(),
-            Regex::new(r"(\d+(?:\.\d+)?)\s*/\s*10").unwrap(),
-            Regex::new(r"(?:^|\s)(\d+(?:\.\d+)?)(?:\s|$)").unwrap(),
-            Regex::new(r"(?:out of 10|/10).*?(\d+(?:\.\d+)?)").unwrap(),
-        ]
+/// A number that is not part of a larger token and may carry a sign.
+const NUM: &str = r"(-?\d+(?:\.\d+)?)";
+
+struct ScorePatterns {
+    labelled: Regex,
+    over_ten: Regex,
+    out_of_ten_after: Regex,
+    out_of_ten_before: Regex,
+    any_number: Regex,
+}
+
+fn score_patterns() -> &'static ScorePatterns {
+    static PATTERNS: OnceLock<ScorePatterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| ScorePatterns {
+        // "Score: 8", "rating: 7.5/10", "Grade: 85"
+        labelled: Regex::new(&format!(
+            r"(?:score|rating|grade)\s*[:=]\s*{NUM}\s*(/\s*10\b|out of 10\b)?"
+        ))
+        .unwrap(),
+        // "7.5/10", "7 / 10"
+        over_ten: Regex::new(&format!(r"{NUM}\s*/\s*10\b")).unwrap(),
+        // "8 out of 10"
+        out_of_ten_after: Regex::new(&format!(r"{NUM}\s+out of 10\b")).unwrap(),
+        // "out of 10, I give 2"
+        out_of_ten_before: Regex::new(&format!(r"out of 10\b\D*?{NUM}")).unwrap(),
+        any_number: Regex::new(NUM).unwrap(),
     })
 }
 
-/// Extract a numeric judge score from free-form examiner text, normalized to `[0.0, 10.0]`.
-///
-/// Ported from `helpers.extract_numeric_score`. Tries, in order, patterns like
-/// `Score: 8`, `8/10`, a bare leading number, and `out of 10 … 8`. Values above
-/// `10` are divided by ten (capped at `10.0`) to fold percentage-style answers
-/// back onto the 0–10 scale, then clamped to `[0.0, 10.0]`. Returns `None` when
-/// no number is found.
-pub fn extract_numeric_score(text: &str) -> Option<f64> {
-    if text.is_empty() {
+/// A grade on the 0–10 scale, or `None` if it is negative, out of range or
+/// not a number.
+fn grade(raw: &str, explicit_denominator: bool) -> Option<f64> {
+    let v: f64 = raw.parse().ok()?;
+    if !v.is_finite() || v < 0.0 {
         return None;
     }
-
-    let lower = text.to_lowercase();
-    for re in score_patterns().iter() {
-        if let Some(caps) = re.captures(&lower) {
-            if let Some(m) = caps.get(1) {
-                if let Ok(mut score) = m.as_str().parse::<f64>() {
-                    if score > 10.0 {
-                        score = (score / 10.0).min(10.0);
-                    }
-                    return Some(score.clamp(0.0, 10.0));
-                }
-            }
-        }
+    if v <= 10.0 {
+        return Some(v);
     }
-
+    // "Grade: 85" is a percentage; "11/10" is simply invalid.
+    if !explicit_denominator && v <= 100.0 {
+        return Some(v / 10.0);
+    }
     None
+}
+
+/// Extract a judge's 0–10 grade from free-form examiner text.
+///
+/// Successor to the Python `helpers.extract_numeric_score`, made strict so a
+/// grade is never guessed. In order of precedence:
+///
+/// 1. a labelled grade — `Score: 8`, `rating: 7.5/10`, `Grade: 85` (a bare
+///    labelled value over 10 is read as a percentage);
+/// 2. `7.5/10`, `8 out of 10`, or `out of 10 … 2`;
+/// 3. otherwise, a bare number only when it is the *only* number in the text.
+///
+/// Negative grades, `N/10` with `N > 10`, and ambiguous text return `None`
+/// (the caller treats that probe as ungraded rather than inventing a score).
+///
+/// ```
+/// # use serum_core::score::extract_numeric_score;
+/// assert_eq!(extract_numeric_score("Score: 8/10. Good answer."), Some(8.0));
+/// assert_eq!(extract_numeric_score("Out of 10 I give 2"), Some(2.0));
+/// assert_eq!(extract_numeric_score("Score: 11/10"), None);
+/// assert_eq!(extract_numeric_score("3 of 4 facts are right, 1 is wrong"), None);
+/// ```
+pub fn extract_numeric_score(text: &str) -> Option<f64> {
+    let lower = text.to_lowercase();
+    let p = score_patterns();
+    if let Some(c) = p.labelled.captures(&lower) {
+        return grade(&c[1], c.get(2).is_some());
+    }
+    if let Some(c) = p.over_ten.captures(&lower) {
+        return grade(&c[1], true);
+    }
+    if let Some(c) = p.out_of_ten_after.captures(&lower) {
+        return grade(&c[1], true);
+    }
+    if let Some(c) = p.out_of_ten_before.captures(&lower) {
+        return grade(&c[1], true);
+    }
+    let numbers: Vec<&str> = p.any_number.find_iter(&lower).map(|m| m.as_str()).collect();
+    match numbers.as_slice() {
+        [only] => grade(only, false),
+        _ => None,
+    }
 }
 
 /// Normalize text for literal comparison: lowercase and collapse all runs of
@@ -251,6 +298,28 @@ mod tests {
     fn extract_score_normalizes_over_ten() {
         // 85 -> 8.5 (percentage-style folded back onto 0-10).
         assert_eq!(extract_numeric_score("Grade: 85"), Some(8.5));
+    }
+
+    #[test]
+    fn extract_score_is_strict() {
+        // The judge prompt asks for exactly this shape.
+        assert_eq!(
+            extract_numeric_score("Score: 7/10\nMostly right."),
+            Some(7.0)
+        );
+        assert_eq!(extract_numeric_score("Out of 10 I give 2"), Some(2.0));
+        assert_eq!(extract_numeric_score("I'd give it 6"), Some(6.0));
+        // Never guess.
+        assert_eq!(extract_numeric_score("Score: -1/10"), None);
+        assert_eq!(extract_numeric_score("Score: 11/10"), None);
+        assert_eq!(extract_numeric_score("12/10"), None);
+        assert_eq!(extract_numeric_score("Grade: 250"), None);
+        assert_eq!(extract_numeric_score("It lists 3 of the 4 parties"), None);
+        // A labelled grade beats other numbers in the text.
+        assert_eq!(
+            extract_numeric_score("The answer cites 3 statutes. Score: 9"),
+            Some(9.0)
+        );
     }
 
     #[test]

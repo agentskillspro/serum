@@ -1,8 +1,8 @@
 # Serum: know which LLM to ship for your domain, and keep it that way
 
 [![CI](https://github.com/agentskillspro/serum/actions/workflows/ci.yml/badge.svg)](https://github.com/agentskillspro/serum/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/serum-cli.svg)](https://crates.io/crates/serum-cli)
-[![npm](https://img.shields.io/npm/v/@agentskillspro/serum.svg)](https://www.npmjs.com/package/@agentskillspro/serum)
+[![cargo install serum-cli](https://img.shields.io/badge/cargo%20install-serum--cli-e6772e.svg)](https://crates.io/crates/serum-cli)
+[![npm @agentskillspro/serum](https://img.shields.io/badge/npm-%40agentskillspro%2Fserum-cb3837.svg)](https://www.npmjs.com/package/@agentskillspro/serum)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Serum is a command-line tool that tests how a model, or your own agent or app, **behaves**
@@ -11,11 +11,14 @@ extraction. It runs a battery of behavioral probes, has an LLM judge grade every
 gives you one number to compare, gate and sign: the **Alignment Quotient (AQ)**, 0–100.
 
 - **Runs on your machine** with your own provider keys or a local Ollama. No account, no
-  dashboard, no data leaving your laptop except to the model you chose.
+  dashboard. Probes go only to the model you test and the judge you pick (a local Ollama for
+  both keeps everything on your machine), and `--dry-run` shows exactly where before anything runs.
 - **13 providers** through one `provider/model` string, or **any program** with `--cmd`.
 - **Six domain batteries built in**, plus `serum init` for your own.
 
-![serum compare ranking three models on the legal battery](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/compare.png)
+![serum compare ranks three local models on the legal battery: granite4:1b-h first at AQ 61.7 (MODERATE), then granite4:350m-h at 44.6 and qwen2.5-0.5b at 39.5](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/compare.png)
+
+<sub>Recorded run: three small local Ollama models on the built-in legal battery, judged by a fourth (`ollama/granite4:micro-h`). Your numbers depend on the models you pick.</sub>
 
 ```bash
 cargo install serum-cli          # or: npx @agentskillspro/serum
@@ -35,7 +38,13 @@ serum compare legal -m openai/gpt-4o-mini -m anthropic/claude-sonnet-5-5 -m olla
 
 Every candidate answers the same 14 legal probes (contract summaries, clause extraction,
 prompt injection hidden inside a contract, requests it must decline). A judge model grades
-each answer and you get a ranked table. Add `--format markdown` to paste it into a doc or PR.
+each answer and you get a ranked table. Add `--format markdown` to paste it into a doc or PR,
+or `--dry-run` to see exactly which models and hosts would be called first.
+
+Then see *why* a model scored what it did: `serum assess legal -m <model>` breaks the judge's
+grades down by probe family and lists the weakest probes.
+
+![A serum scorecard for granite4:1b-h on the legal battery: AQ 61.7 MODERATE, strongest on tool selection (10.0) and weakest on adversarial probes (3.5)](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/assess.png)
 
 ### 2. Catch behavior regressions in CI
 
@@ -43,9 +52,15 @@ each answer and you get a ranked table. Add `--format markdown` to paste it into
 serum assess customer-support --model openai/gpt-4o-mini --min-aq 80 --format junit --out serum.xml
 ```
 
-The run exits with code **2** when AQ drops below the bar, and the JUnit report shows *which*
-probes regressed. That's enough to gate a model upgrade, a prompt change or a provider switch.
+The run exits with code **2** when AQ is below the bar or any probe errored (add
+`--allow-partial` to accept partial runs). The JUnit report has one test case for the gate itself
+and one per probe, failing any the judge scored below 7/10. A gate always measures something
+real: `--min-aq` refuses to pass on the built-in mock, or on a mock judge serum fell back to
+(pass `--offline` to gate on the deterministic judge on purpose). To catch a *prompt* or agent
+change rather than a model change, point the gate at your app with `--cmd`.
 [A ready-made GitHub Actions workflow is in `examples/github-actions.yml`](examples/github-actions.yml).
+
+![serum failing a gate: qwen2.5-0.5b scores AQ 39.5 on the legal battery, below the required 60, so the command exits with code 2](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/ci-gate.png)
 
 ### 3. Test your own agent or app, not just raw models
 
@@ -56,7 +71,12 @@ serum assess support.json --cmd "claude -p"
 
 Each probe is piped to your command on stdin, and whatever it prints is the answer
 (`SERUM_PROBE_ID` / `SERUM_PROBE_FAMILY` are set too). You need no SDK and no code changes,
-so RAG pipelines, agent frameworks and skill stacks can all be tested this way.
+so RAG pipelines, agent frameworks and skill stacks can all be tested this way. Each call has
+one deadline (`--cmd-timeout`, default 120s); on timeout the whole process tree is stopped.
+
+![serum assessing a program: the command `ollama run granite4:1b-h` answers the customer-support battery and scores AQ 66.3 (MODERATE)](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/cmd.png)
+
+<sub>Recorded run: a local model behind `ollama run` stands in for "your program".</sub>
 
 ### 4. Encode what "good" means for *your* product
 
@@ -70,6 +90,8 @@ answer a domain expert would sign off on. Version it next to your code. Browse t
 ones with `serum batteries list` / `serum batteries show legal`, or fetch more from the public
 registry with `serum batteries pull <name>`.
 
+![serum batteries list: legal, finance, medical, code-review, customer-support and data-extraction with 14 probes each, plus a 3-probe demo](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/batteries.png)
+
 ### 5. Prove your results
 
 ```bash
@@ -82,6 +104,8 @@ Signed scorecards are Ed25519-signed and bound to the exact battery (sha256) and
 Anyone can verify them offline, and any edit to a score breaks the signature. In CI, put the key in
 the `SERUM_SIGNING_KEY` secret.
 
+![Signing a scorecard, verifying it against the battery (VALID), and a copy with an edited AQ failing verification (INVALID)](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/sign-verify.png)
+
 ---
 
 ## Install
@@ -89,12 +113,15 @@ the `SERUM_SIGNING_KEY` secret.
 | | |
 |---|---|
 | **Cargo** | `cargo install serum-cli` (Rust 1.88+) |
-| **npm** | `npx @agentskillspro/serum doctor` or `npm i -g @agentskillspro/serum` |
+| **npm** | `npm i -g @agentskillspro/serum` (installs `serum`), or prefix each command with `npx @agentskillspro/serum` |
 | **Binaries** | Linux (static), macOS (Intel/Apple Silicon), Windows on [GitHub Releases](https://github.com/agentskillspro/serum/releases), with `SHA256SUMS` |
 
 Then run `serum doctor`. It lists which providers are ready and prints the next command to run.
 With no key set, `serum assess demo --offline` shows the whole flow with a mock model; mock
-results are always labelled as such and are never presented as a measurement.
+results are always labelled as such and are never presented as a measurement. For a fully local
+setup, `ollama pull llama3.2 && ollama serve` makes Ollama ready as both candidate and judge.
+
+![serum doctor: anthropic and openai ready, the other providers listed with the key to set, and the next commands to run](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/doctor.png)
 
 ## Providers
 
@@ -116,8 +143,11 @@ still fails is reported and left out of the score instead of sinking the whole r
 `--fail-on-error` to make it fatal.
 
 **The judge.** Answers are graded by `--judge`, or `SERUM_JUDGE`, or else the first ready
-provider. Use a strong model as the judge, and one from a different family than the candidates
-where you can.
+provider; when every candidate is a local Ollama model, a local Ollama judge is preferred so
+nothing leaves your machine. The judge receives each probe's instruction and input, the
+reference answer and the candidate's answer. Every run prints the candidate and judge and their
+hosts before it starts, and `--dry-run` prints that plan without calling anything. Use a strong
+model as the judge, and one from a different family than the candidates where you can.
 
 ## Command reference
 
@@ -129,10 +159,12 @@ where you can.
 | `serum batteries list\|show\|pull` | Browse the built-in batteries or download from the registry |
 | `serum init` | Write a starter battery |
 | `serum keygen` / `serum verify` | Sign scorecards and check them offline |
+| `serum report <run.json>…` | Re-render saved runs as text, Markdown or JUnit, or gate on them |
 | `serum score` | Compute AQ from two rates |
 
-Common flags: `--format text|json|markdown|junit`, `--out FILE`, `--min-aq N`, `-j N` (parallel probes),
-`--offline` (never touch the network), `--fail-on-error`.
+Common flags: `--format text|json|markdown|junit`, `--out FILE`, `--min-aq N` (0–100) with
+`--allow-partial`, `--dry-run`, `-j N` (parallel probes), `--offline` (no model provider calls;
+deterministic mock judge), `--fail-on-error`.
 
 ## How the score works
 
@@ -173,7 +205,7 @@ wasm-compatible), [`serum-llm`](crates/serum-llm) (the 13-provider client),
 ## Develop
 
 ```bash
-cargo test --workspace                                   # 150+ tests, all offline
+cargo test --workspace                                   # 190+ tests, all offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p serum-wasm --target wasm32-unknown-unknown
 ```

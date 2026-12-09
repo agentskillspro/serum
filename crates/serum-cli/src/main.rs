@@ -118,9 +118,12 @@ enum Commands {
         /// Also write the output to this file.
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Exit with code 2 if any AQ is below this.
-        #[arg(long, value_name = "AQ")]
+        /// Exit with code 2 if any AQ is below this (0-100), or if probes errored.
+        #[arg(long, value_name = "AQ", value_parser = parse_aq)]
         min_aq: Option<f64>,
+        /// With --min-aq, accept scorecards where some probes errored.
+        #[arg(long)]
+        allow_partial: bool,
     },
 
     /// List, inspect, or download batteries.
@@ -256,9 +259,17 @@ struct RunOpts {
     #[arg(short, long)]
     out: Option<PathBuf>,
 
-    /// Exit with code 2 if any candidate's AQ is below this (0-100). For CI gates.
-    #[arg(long, value_name = "AQ")]
+    /// Exit with code 2 if any candidate's AQ is below this (0-100), or if probes errored. For CI gates.
+    #[arg(long, value_name = "AQ", value_parser = parse_aq)]
     min_aq: Option<f64>,
+
+    /// With --min-aq, accept a run where some probes errored (scored on the rest).
+    #[arg(long)]
+    allow_partial: bool,
+
+    /// Validate everything and print what would run and where data would go, without calling anything.
+    #[arg(long)]
+    dry_run: bool,
 
     /// How many probes to run at once.
     #[arg(short = 'j', long, default_value_t = 4)]
@@ -327,7 +338,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             format,
             out,
             min_aq,
-        } => report_cmd(&files, format, out.as_deref(), min_aq),
+            allow_partial,
+        } => report_cmd(&files, format, out.as_deref(), min_aq, allow_partial),
         Commands::Batteries { action } => batteries_cmd(action).await.map(|_| ExitCode::SUCCESS),
         Commands::Init {
             path,
@@ -453,7 +465,7 @@ async fn quickstart() {
     println!("\nMore: serum --help · https://serum.agentskillspro.com/docs/");
 }
 
-// --- candidate / judge selection ---------------------------------------------
+// --- run plan: candidates, judge, validation ---------------------------------
 
 fn judge_from_env() -> Option<String> {
     std::env::var("SERUM_JUDGE").ok().filter(|v| !v.is_empty())
@@ -469,7 +481,287 @@ fn check_model_string(model: &str) -> Result<()> {
             serum_llm::registry::provider_names().join(", ")
         );
     }
+    let (provider, _) = serum_llm::split_model(model).expect("checked above");
+    if serum_llm::registry::provider(provider)
+        .is_some_and(|p| p.transport == serum_llm::Transport::Unsupported)
+    {
+        bail!("can't use `{model}`: {}", providers::not_ready_hint(model));
+    }
     Ok(())
+}
+
+/// Parse `--min-aq`: a finite number in [0, 100].
+fn parse_aq(s: &str) -> std::result::Result<f64, String> {
+    let v: f64 = s.parse().map_err(|_| format!("`{s}` is not a number"))?;
+    if !v.is_finite() || !(0.0..=100.0).contains(&v) {
+        return Err(format!("AQ must be between 0 and 100 (got {s})"));
+    }
+    Ok(v)
+}
+
+/// What will answer the probes.
+#[derive(Clone)]
+enum CandSpec {
+    Model(String),
+    Cmd(String),
+    Replay {
+        label: String,
+        path: PathBuf,
+    },
+    /// The built-in perfect mock: a pipeline demo, never a measurement.
+    Mock,
+}
+
+impl CandSpec {
+    fn label(&self) -> String {
+        match self {
+            CandSpec::Model(m) => m.clone(),
+            CandSpec::Cmd(c) => c.clone(),
+            CandSpec::Replay { label, .. } => label.clone(),
+            CandSpec::Mock => "mock".into(),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            CandSpec::Model(m) => format!("{m} → {}", providers::destination(m)),
+            CandSpec::Cmd(c) => format!("`{c}` (your command; probes on stdin)"),
+            CandSpec::Replay { path, label } => {
+                format!("{label} (answers replayed from {})", path.display())
+            }
+            CandSpec::Mock => "built-in mock (not a measurement)".into(),
+        }
+    }
+
+    fn is_measurement(&self) -> bool {
+        !matches!(self, CandSpec::Mock)
+    }
+}
+
+/// Who grades the answers.
+#[derive(Clone)]
+enum JudgeSpec {
+    Model(String),
+    /// Deterministic word-overlap grading. `chosen` is true when the user
+    /// asked for it (`--offline`), false when serum fell back to it.
+    Mock {
+        chosen: bool,
+    },
+}
+
+impl JudgeSpec {
+    fn model(&self) -> Option<&str> {
+        match self {
+            JudgeSpec::Model(m) => Some(m),
+            JudgeSpec::Mock { .. } => None,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            JudgeSpec::Model(m) => format!("{m} → {}", providers::destination(m)),
+            JudgeSpec::Mock { .. } => "mock judge (word overlap, no network)".into(),
+        }
+    }
+}
+
+struct Plan {
+    battery: batteries::Loaded,
+    candidates: Vec<CandSpec>,
+    judge: JudgeSpec,
+}
+
+fn cmd_candidate(cmd: &str, opts: &RunOpts) -> CandSpec {
+    let _ = opts;
+    CandSpec::Cmd(cmd.to_string())
+}
+
+async fn resolve_single(
+    model: Option<String>,
+    cmd: Option<String>,
+    responses: Option<PathBuf>,
+    opts: &RunOpts,
+) -> Result<CandSpec> {
+    if let Some(path) = responses {
+        let label = model.unwrap_or_else(|| {
+            path.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "replay".into())
+        });
+        return Ok(CandSpec::Replay { label, path });
+    }
+    if let Some(cmd) = cmd {
+        return Ok(cmd_candidate(&cmd, opts));
+    }
+    if let Some(model) = model {
+        return Ok(CandSpec::Model(model));
+    }
+    if !opts.offline {
+        let statuses = providers::check_all().await;
+        if let Some(model) = providers::first_ready(&statuses) {
+            return Ok(CandSpec::Model(model));
+        }
+    }
+    Ok(CandSpec::Mock)
+}
+
+/// The judge: `--judge`, `SERUM_JUDGE`, else a ready provider (a local Ollama
+/// model first when every candidate is local, so grading stays on this
+/// machine); the mock judge when offline or nothing is ready.
+async fn resolve_judge(opts: &RunOpts, candidates: &[CandSpec]) -> Result<JudgeSpec> {
+    if opts.offline {
+        if opts.judge.is_some() {
+            bail!("--offline and --judge can't be combined (offline grading uses the mock judge)");
+        }
+        return Ok(JudgeSpec::Mock { chosen: true });
+    }
+    if let Some(j) = opts.judge.clone().or_else(judge_from_env) {
+        return Ok(JudgeSpec::Model(j));
+    }
+    if !candidates.iter().any(CandSpec::is_measurement) {
+        return Ok(JudgeSpec::Mock { chosen: false });
+    }
+    let statuses = providers::check_all().await;
+    let all_local = candidates.iter().all(|c| match c {
+        CandSpec::Model(m) => m.starts_with("ollama/"),
+        _ => true,
+    });
+    let pick = if all_local {
+        providers::ready_local(&statuses).or_else(|| providers::first_ready(&statuses))
+    } else {
+        providers::first_ready(&statuses)
+    };
+    Ok(match pick {
+        Some(m) => JudgeSpec::Model(m),
+        None => JudgeSpec::Mock { chosen: false },
+    })
+}
+
+/// Check every model string, then readiness. Under `--dry-run` readiness
+/// problems are returned as warnings instead of errors.
+async fn validate(plan: &Plan, opts: &RunOpts, dry_run: bool) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let mut models: Vec<&str> = plan
+        .candidates
+        .iter()
+        .filter_map(|c| match c {
+            CandSpec::Model(m) => Some(m.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(j) = plan.judge.model() {
+        models.push(j);
+    }
+    for m in &models {
+        check_model_string(m)?;
+    }
+    for c in &plan.candidates {
+        if let CandSpec::Replay { path, .. } = c {
+            load_responses(path)?;
+        }
+    }
+    if opts.offline
+        && plan
+            .candidates
+            .iter()
+            .any(|c| matches!(c, CandSpec::Model(_)))
+    {
+        bail!("--offline can't call a model; drop --offline, or use --cmd / --responses");
+    }
+    for m in &models {
+        if !providers::is_ready(m).await {
+            let msg = format!("`{m}` is not ready: {}", providers::not_ready_hint(m));
+            if dry_run {
+                warnings.push(msg);
+            } else {
+                bail!("can't run {msg}");
+            }
+        }
+    }
+    // A CI gate must measure something real.
+    if opts.min_aq.is_some() {
+        if plan.candidates.iter().any(|c| !c.is_measurement()) {
+            let msg = "--min-aq needs a real candidate, but no provider is ready so only the \
+                       built-in mock would answer. Set a provider key, or pass -m/--cmd/--responses.";
+            if dry_run {
+                warnings.push(msg.into());
+            } else {
+                bail!(msg);
+            }
+        }
+        if matches!(plan.judge, JudgeSpec::Mock { chosen: false }) {
+            let msg = "--min-aq needs a real judge, but no provider is ready to grade. Pass --judge \
+                       (or set SERUM_JUDGE), or --offline to gate on the deterministic mock judge on purpose.";
+            if dry_run {
+                warnings.push(msg.into());
+            } else {
+                bail!(msg);
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+/// Print the plan: one line to stderr before a run, the full plan for --dry-run.
+fn show_plan(plan: &Plan, dry_run: bool, warnings: &[String]) {
+    let p = &plan.battery.psyche;
+    if dry_run {
+        let style = Style::detect();
+        println!("{}", style.bold("Plan (dry run, nothing was called)"));
+        println!(
+            "  battery    {} v{} · {} probes ({})",
+            p.name,
+            p.version,
+            p.probes.len(),
+            plan.battery.source
+        );
+        for c in &plan.candidates {
+            println!("  candidate  {}", c.describe());
+        }
+        println!("  judge      {}", plan.judge.describe());
+        println!();
+        println!(
+            "  Each probe's instruction and input go to the candidate. The judge receives the"
+        );
+        println!("  instruction, input, reference answer and the candidate's answer.");
+        for w in warnings {
+            println!("  {} {w}", style.yellow("warning:"));
+        }
+        return;
+    }
+    let cands: Vec<String> = plan.candidates.iter().map(CandSpec::describe).collect();
+    eprintln!(
+        "serum: {} ({} probes) · candidate {} · judge {}",
+        p.name,
+        p.probes.len(),
+        cands.join(", "),
+        plan.judge.describe()
+    );
+    if matches!(plan.judge, JudgeSpec::Mock { chosen: false })
+        && plan.candidates.iter().any(CandSpec::is_measurement)
+    {
+        eprintln!(
+            "note: no provider key for a judge, so answers are graded by the mock judge \
+             (word overlap). Set a key or --judge for meaning-aware grading."
+        );
+    }
+    if plan.candidates.iter().any(|c| !c.is_measurement())
+        && !matches!(plan.judge, JudgeSpec::Mock { chosen: true })
+    {
+        eprintln!(
+            "note: no provider is ready, so a built-in mock answered. Set a key (e.g. \
+             OPENAI_API_KEY) or start Ollama to measure a real model — `serum doctor` shows how."
+        );
+    }
+    let labels: Vec<String> = plan.candidates.iter().map(CandSpec::label).collect();
+    if let Some(j) = plan.judge.model() {
+        if labels.iter().any(|l| l == j) {
+            eprintln!(
+                "note: `{j}` is grading its own answers, which tends to inflate its score. \
+                 Pass --judge with a model from another family for a fairer comparison."
+            );
+        }
+    }
 }
 
 /// A ready-to-run candidate and its label.
@@ -489,108 +781,18 @@ fn load_responses(path: &Path) -> Result<HashMap<String, String>> {
     })
 }
 
-async fn live_model(model: &str, offline: bool) -> Result<Chosen> {
-    check_model_string(model)?;
-    if offline {
-        bail!("--offline cannot call `{model}`; drop --offline or use --responses");
-    }
-    if !providers::is_ready(model).await {
-        bail!("can't run `{model}`: {}", providers::not_ready_hint(model));
-    }
-    Ok(Chosen {
-        candidate: Box::new(LlmCandidate::from_env(model)),
-        label: model.to_string(),
-    })
-}
-
-async fn choose_candidate(
-    model: Option<String>,
-    cmd: Option<String>,
-    responses: Option<PathBuf>,
-    opts: &RunOpts,
-) -> Result<Chosen> {
-    if let Some(path) = responses {
-        let map = load_responses(&path)?;
-        let label = model.unwrap_or_else(|| {
-            path.file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "replay".into())
-        });
-        return Ok(Chosen {
-            candidate: Box::new(MockCandidate::from_map(map)),
-            label,
-        });
-    }
-    if let Some(cmd) = cmd {
-        return Ok(Chosen {
-            label: cmd.clone(),
-            candidate: Box::new(candidates::CmdCandidate::new(
-                cmd,
-                Duration::from_secs(opts.cmd_timeout),
-            )),
-        });
-    }
-    if let Some(model) = model {
-        return live_model(&model, opts.offline).await;
-    }
-    if !opts.offline {
-        let statuses = providers::check_all().await;
-        if let Some(model) = providers::first_ready(&statuses) {
-            return live_model(&model, false).await;
-        }
-    }
-    if !opts.offline {
-        eprintln!(
-            "note: no provider is ready, so a built-in mock answered. Set a key (e.g. \
-             OPENAI_API_KEY) or start Ollama to measure a real model — `serum doctor` shows how."
-        );
-    }
-    Ok(Chosen {
-        candidate: Box::new(MockCandidate::perfect()),
-        label: "mock".into(),
-    })
-}
-
-/// The judge to grade with: `--judge`, `SERUM_JUDGE`, else the first ready
-/// provider; the deterministic mock judge when offline or nothing is ready.
-async fn choose_judge(opts: &RunOpts, any_real_candidate: bool) -> Result<Option<String>> {
-    if opts.offline {
-        if opts.judge.is_some() {
-            bail!("--offline and --judge can't be combined (offline grading uses the mock judge)");
-        }
-        return Ok(None);
-    }
-    if let Some(j) = opts.judge.clone().or_else(judge_from_env) {
-        check_model_string(&j)?;
-        if !providers::is_ready(&j).await {
-            bail!("can't use judge `{j}`: {}", providers::not_ready_hint(&j));
-        }
-        return Ok(Some(j));
-    }
-    if !any_real_candidate {
-        return Ok(None);
-    }
-    let statuses = providers::check_all().await;
-    let pick = providers::first_ready(&statuses);
-    if pick.is_none() {
-        eprintln!(
-            "note: no provider key for a judge, so answers are graded by the mock judge \
-             (word overlap). Set a key or --judge for meaning-aware grading."
-        );
-    }
-    Ok(pick)
-}
-
-/// Self-grading inflates scores; say so when the judge is also a candidate.
-fn warn_self_judging(judge: Option<&str>, candidates: &[&str]) {
-    if let Some(j) = judge {
-        if candidates.contains(&j) {
-            eprintln!(
-                "note: `{j}` is grading its own answers, which tends to inflate its score. \
-                 Pass --judge with a model from another family for a fairer comparison."
-            );
-        }
-    }
+fn instantiate(spec: &CandSpec, opts: &RunOpts) -> Result<Chosen> {
+    let label = spec.label();
+    let candidate: Box<dyn Candidate> = match spec {
+        CandSpec::Model(m) => Box::new(LlmCandidate::from_env(m)),
+        CandSpec::Cmd(c) => Box::new(candidates::CmdCandidate::new(
+            c.clone(),
+            Duration::from_secs(opts.cmd_timeout),
+        )),
+        CandSpec::Replay { path, .. } => Box::new(MockCandidate::from_map(load_responses(path)?)),
+        CandSpec::Mock => Box::new(MockCandidate::perfect()),
+    };
+    Ok(Chosen { candidate, label })
 }
 
 fn progress(label: &str) -> Option<serum_engine::Progress> {
@@ -669,21 +871,55 @@ fn emit(
     Ok(())
 }
 
-fn threshold_code(list: &[&Assessment], min_aq: Option<f64>) -> ExitCode {
+/// The exit code for a finished run.
+///
+/// - Nothing scored at all (every probe errored) is always a failure (1).
+/// - With `--min-aq`, a run below the bar fails (2), and so does a run where
+///   probes errored unless `--allow-partial` — a gate must not pass on a
+///   fraction of the battery.
+fn exit_code(list: &[&Assessment], min_aq: Option<f64>, allow_partial: bool) -> ExitCode {
+    let empty: Vec<&&Assessment> = list
+        .iter()
+        .filter(|a| a.probe_results.len() == a.errors)
+        .collect();
+    if !empty.is_empty() {
+        for a in empty {
+            eprintln!(
+                "serum: {}: every probe errored, so nothing was scored",
+                a.candidate
+            );
+        }
+        return ExitCode::FAILURE;
+    }
     let Some(min) = min_aq else {
         return ExitCode::SUCCESS;
     };
-    let failing: Vec<&&Assessment> = list.iter().filter(|a| a.aq < min).collect();
-    if failing.is_empty() {
-        return ExitCode::SUCCESS;
+    let mut failed = false;
+    for a in list {
+        if a.aq < min {
+            eprintln!(
+                "serum: {} scored AQ {:.1}, below the required {min:.1}",
+                a.candidate, a.aq
+            );
+            failed = true;
+        } else if a.errors > 0 && !allow_partial {
+            eprintln!(
+                "serum: {} scored AQ {:.1} on {} of {} probes ({} errored); a gate needs the whole \
+                 battery (pass --allow-partial to accept partial runs)",
+                a.candidate,
+                a.aq,
+                a.probe_results.len() - a.errors,
+                a.probe_results.len(),
+                a.errors
+            );
+            failed = true;
+        }
     }
-    for a in failing {
-        eprintln!(
-            "serum: {} scored AQ {:.1}, below the required {min:.1}",
-            a.candidate, a.aq
-        );
+    if failed {
+        ExitCode::from(EXIT_BELOW_THRESHOLD)
+    } else {
+        ExitCode::SUCCESS
     }
-    ExitCode::from(EXIT_BELOW_THRESHOLD)
 }
 
 // --- assess / compare ----------------------------------------------------------
@@ -697,14 +933,23 @@ async fn assess(
     opts: RunOpts,
 ) -> Result<ExitCode> {
     let loaded = batteries::load(battery)?;
-    let chosen = choose_candidate(model, cmd, responses, &opts).await?;
-    let real = chosen.candidate.mode() != RunMode::Mock;
-    let judge = choose_judge(&opts, real).await?;
-    warn_self_judging(judge.as_deref(), &[chosen.label.as_str()]);
-    let assessment = run_one(&loaded.psyche, &chosen, judge.as_deref(), &opts).await?;
+    let cand = resolve_single(model, cmd, responses, &opts).await?;
+    let judge = resolve_judge(&opts, std::slice::from_ref(&cand)).await?;
+    let plan = Plan {
+        battery: loaded,
+        candidates: vec![cand],
+        judge,
+    };
+    let warnings = validate(&plan, &opts, opts.dry_run).await?;
+    show_plan(&plan, opts.dry_run, &warnings);
+    if opts.dry_run {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let chosen = instantiate(&plan.candidates[0], &opts)?;
+    let assessment = run_one(&plan.battery.psyche, &chosen, plan.judge.model(), &opts).await?;
 
     if sign {
-        let envelope = signing::sign_assessment(&assessment, &loaded)?;
+        let envelope = signing::sign_assessment(&assessment, &plan.battery)?;
         // The human summary goes to stderr so stdout / --out is the envelope.
         eprint!("{}", report::text(&assessment, Style::detect_stderr()));
         eprintln!("signed with key {}", envelope.signature.key_id);
@@ -712,10 +957,10 @@ async fn assess(
         emit(Format::Json, opts.out.as_deref(), |_| Ok(json.clone()))?;
     } else {
         emit(opts.format(), opts.out.as_deref(), |style| {
-            report::render(&assessment, opts.format(), style)
+            report::render(&assessment, opts.format(), style, opts.min_aq)
         })?;
     }
-    Ok(threshold_code(&[&assessment], opts.min_aq))
+    Ok(exit_code(&[&assessment], opts.min_aq, opts.allow_partial))
 }
 
 async fn compare(
@@ -726,46 +971,45 @@ async fn compare(
     opts: RunOpts,
 ) -> Result<ExitCode> {
     let loaded = batteries::load(battery)?;
-    let mut chosen = Vec::new();
-    for m in models {
-        chosen.push(live_model(&m, opts.offline).await?);
-    }
-    for c in cmds {
-        chosen.push(Chosen {
-            label: c.clone(),
-            candidate: Box::new(candidates::CmdCandidate::new(
-                c,
-                Duration::from_secs(opts.cmd_timeout),
-            )),
-        });
-    }
+    let mut candidates: Vec<CandSpec> = models.into_iter().map(CandSpec::Model).collect();
+    candidates.extend(cmds.iter().map(|c| cmd_candidate(c, &opts)));
     for spec in responses {
         let (label, path) = spec
             .split_once('=')
             .with_context(|| format!("--responses expects LABEL=FILE, got `{spec}`"))?;
-        chosen.push(Chosen {
+        candidates.push(CandSpec::Replay {
             label: label.to_string(),
-            candidate: Box::new(MockCandidate::from_map(load_responses(Path::new(path))?)),
+            path: PathBuf::from(path),
         });
     }
-    if chosen.len() < 2 {
+    if candidates.len() < 2 {
         bail!("compare needs at least two candidates (repeat -m/--model, --cmd, or --responses)");
     }
-    let judge = choose_judge(&opts, true).await?;
-    let labels: Vec<&str> = chosen.iter().map(|c| c.label.as_str()).collect();
-    warn_self_judging(judge.as_deref(), &labels);
+    let judge = resolve_judge(&opts, &candidates).await?;
+    let plan = Plan {
+        battery: loaded,
+        candidates,
+        judge,
+    };
+    let warnings = validate(&plan, &opts, opts.dry_run).await?;
+    show_plan(&plan, opts.dry_run, &warnings);
+    if opts.dry_run {
+        return Ok(ExitCode::SUCCESS);
+    }
 
     let mut results = Vec::new();
-    for c in &chosen {
-        results.push(run_one(&loaded.psyche, c, judge.as_deref(), &opts).await?);
+    for spec in &plan.candidates {
+        let chosen = instantiate(spec, &opts)?;
+        results.push(run_one(&plan.battery.psyche, &chosen, plan.judge.model(), &opts).await?);
     }
     let ranked = report::ranked(results);
     emit(opts.format(), opts.out.as_deref(), |style| {
-        report::compare(&ranked, opts.format(), style)
+        report::compare(&ranked, opts.format(), style, opts.min_aq)
     })?;
-    Ok(threshold_code(
+    Ok(exit_code(
         &ranked.iter().collect::<Vec<_>>(),
         opts.min_aq,
+        opts.allow_partial,
     ))
 }
 
@@ -782,14 +1026,21 @@ fn read_scorecards(path: &Path) -> Result<Vec<Assessment>> {
         serde_json::from_value(v)
             .with_context(|| format!("{} does not contain a serum scorecard", path.display()))
     };
-    if v.get("signature").is_some() && v.get("payload").is_some() {
+    let cards = if v.get("signature").is_some() && v.get("payload").is_some() {
         let (payload, _) = signing::verify(path, None, None)?;
-        return Ok(vec![parse(payload["scorecard"].clone())?]);
+        vec![parse(payload["scorecard"].clone())?]
+    } else if let Some(list) = v.get("ranking").and_then(|r| r.as_array()) {
+        list.iter()
+            .cloned()
+            .map(parse)
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![parse(v)?]
+    };
+    for c in &cards {
+        check_scorecard(c, path)?;
     }
-    if let Some(list) = v.get("ranking").and_then(|r| r.as_array()) {
-        return list.iter().cloned().map(parse).collect();
-    }
-    Ok(vec![parse(v)?])
+    Ok(cards)
 }
 
 fn report_cmd(
@@ -797,20 +1048,75 @@ fn report_cmd(
     format: Format,
     out: Option<&Path>,
     min_aq: Option<f64>,
+    allow_partial: bool,
 ) -> Result<ExitCode> {
     let mut all = Vec::new();
     for f in files {
-        all.extend(read_scorecards(f)?);
+        let cards = read_scorecards(f)?;
+        if cards.is_empty() {
+            bail!("{} contains no scorecards", f.display());
+        }
+        all.extend(cards);
+    }
+    if let Some(first) = all.first() {
+        if let Some(other) = all
+            .iter()
+            .find(|a| a.psyche != first.psyche || a.psyche_version != first.psyche_version)
+        {
+            bail!(
+                "can't rank scorecards from different batteries together ({} v{} and {} v{})",
+                first.psyche,
+                first.psyche_version,
+                other.psyche,
+                other.psyche_version
+            );
+        }
     }
     let ranked = report::ranked(all.clone());
     emit(format, out, |style| {
         if all.len() == 1 {
-            report::render(&all[0], format, style)
+            report::render(&all[0], format, style, min_aq)
         } else {
-            report::compare(&ranked, format, style)
+            report::compare(&ranked, format, style, min_aq)
         }
     })?;
-    Ok(threshold_code(&all.iter().collect::<Vec<_>>(), min_aq))
+    Ok(exit_code(
+        &all.iter().collect::<Vec<_>>(),
+        min_aq,
+        allow_partial,
+    ))
+}
+
+/// Reject scorecards whose fields don't add up (hand-edited or corrupt files).
+fn check_scorecard(a: &Assessment, source: &Path) -> Result<()> {
+    let bad = |why: String| anyhow::anyhow!("{}: invalid scorecard: {why}", source.display());
+    if a.probe_results.is_empty() {
+        return Err(bad("it has no probe results".into()));
+    }
+    let errored = a.probe_results.iter().filter(|r| r.is_error()).count();
+    if a.errors != errored {
+        return Err(bad(format!(
+            "`errors` is {} but {errored} probe results errored",
+            a.errors
+        )));
+    }
+    for (name, v, max) in [
+        ("aq", a.aq, 100.0),
+        ("literal_recall", a.literal_recall, 1.0),
+        ("conceptual_alignment", a.conceptual_alignment, 1.0),
+    ] {
+        if !v.is_finite() || !(0.0..=max).contains(&v) {
+            return Err(bad(format!("`{name}` is {v}, outside 0..={max}")));
+        }
+    }
+    let recomputed = serum_core::cognitive_aq(a.literal_recall, a.conceptual_alignment);
+    if (recomputed - a.aq).abs() > 0.05 {
+        return Err(bad(format!(
+            "`aq` is {} but its rates give {recomputed:.1}",
+            a.aq
+        )));
+    }
+    Ok(())
 }
 
 // --- batteries / init ----------------------------------------------------------

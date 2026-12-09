@@ -102,7 +102,7 @@ pub async fn check_all() -> Vec<Status> {
                     provider: name,
                     ready: false,
                     default_model: Some(model.clone()),
-                    detail: "not running locally (start it with `ollama serve`, or set OLLAMA_API_BASE / OLLAMA_API_KEY)".into(),
+                    detail: "start `ollama serve` (or set OLLAMA_API_BASE)".into(),
                 }),
             }
             continue;
@@ -165,5 +165,61 @@ pub fn not_ready_hint(model: &str) -> String {
             "no API key for `{provider}` — set {}",
             spec.api_key_envs.join(" or ")
         ),
+    }
+}
+
+/// Where a model's requests go, for the run plan: the provider's host, or
+/// `local` for a daemon on this machine.
+pub fn destination(model: &str) -> String {
+    let Some((provider, _)) = serum_llm::split_model(model) else {
+        return "unknown".into();
+    };
+    let Some(spec) = registry::provider(provider) else {
+        return "unknown".into();
+    };
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let base = match spec.base_url {
+        registry::BaseUrl::Fixed(url) => Some(url.to_string()),
+        registry::BaseUrl::EnvOr(name, default) => Some(env(name).unwrap_or(default.to_string())),
+        registry::BaseUrl::EnvRequired(name) => env(name).or_else(|| Some(format!("${name}"))),
+        registry::BaseUrl::None => None,
+    };
+    let Some(base) = base else {
+        return "unsupported".into();
+    };
+    let host = base
+        .split("://")
+        .nth(1)
+        .unwrap_or(&base)
+        .split(['/', '?'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let hostname = host.split(':').next().unwrap_or_default();
+    if matches!(hostname, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+        format!("local ({host})")
+    } else {
+        host
+    }
+}
+
+/// A ready local Ollama model from `doctor`'s statuses, if any.
+pub fn ready_local(statuses: &[Status]) -> Option<String> {
+    statuses
+        .iter()
+        .find(|s| s.ready && s.provider == "ollama")
+        .and_then(|s| s.default_model.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destinations() {
+        assert_eq!(destination("openai/gpt-4o-mini"), "api.openai.com");
+        assert_eq!(destination("anthropic/x"), "api.anthropic.com");
+        assert_eq!(destination("bogus/x"), "unknown");
+        assert_eq!(destination("bedrock/x"), "unsupported");
     }
 }

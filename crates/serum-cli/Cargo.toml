@@ -40,6 +40,10 @@ reqwest.workspace = true
 dirs = "6"
 toml = { version = "0.9", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# Signal a --cmd candidate's whole process group on timeout.
+libc = "0.2"
+
 [dev-dependencies]
 assert_cmd.workspace = true
 predicates.workspace = true

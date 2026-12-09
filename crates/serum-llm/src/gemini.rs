@@ -16,7 +16,7 @@ use crate::message::{ChatMessage, Completion, Role};
 ///
 /// System messages are hoisted into `systemInstruction`; user maps to the
 /// `user` role and assistant maps to Gemini's `model` role.
-pub fn build_body(messages: &[ChatMessage]) -> Value {
+pub fn build_body(messages: &[ChatMessage], max_output_tokens: u32) -> Value {
     let system: String = messages
         .iter()
         .filter(|m| m.role == Role::System)
@@ -36,7 +36,10 @@ pub fn build_body(messages: &[ChatMessage]) -> Value {
         })
         .collect();
 
-    let mut body = json!({ "contents": contents });
+    let mut body = json!({
+        "contents": contents,
+        "generationConfig": { "maxOutputTokens": max_output_tokens },
+    });
     if !system.is_empty() {
         body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
@@ -109,7 +112,8 @@ mod tests {
             ChatMessage::user("hi"),
             ChatMessage::assistant("hello"),
         ];
-        let body = build_body(&msgs);
+        let body = build_body(&msgs, 256);
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 256);
         assert_eq!(body["systemInstruction"]["parts"][0]["text"], "be concise");
         let contents = body["contents"].as_array().unwrap();
         assert_eq!(contents.len(), 2);

@@ -6,6 +6,7 @@
 
 /// The wire protocol used to talk to a provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Transport {
     /// Anthropic native Messages API (`POST /v1/messages`, `x-api-key`).
     Anthropic,
@@ -222,6 +223,13 @@ pub fn credentials_available(model: &str) -> bool {
         return false;
     }
     let env_set = |e: &&str| std::env::var(e).map(|v| !v.is_empty()).unwrap_or(false);
+    // A provider whose endpoint must come from the environment (Azure) is not
+    // ready without it, whatever keys are set.
+    if let BaseUrl::EnvRequired(base_env) = spec.base_url {
+        if !env_set(&base_env) {
+            return false;
+        }
+    }
     if spec.key_optional {
         // A keyless provider (Ollama) counts as configured only when the user
         // pointed us at it — a key or an explicit base URL. Reachability of a
@@ -293,6 +301,15 @@ mod tests {
     fn split_rejects_empty_and_leading_slash() {
         assert_eq!(split_model(""), None);
         assert_eq!(split_model("/gpt-4o"), None);
+    }
+
+    #[test]
+    fn azure_needs_its_endpoint_to_be_ready() {
+        if std::env::var("AZURE_API_BASE").is_ok() {
+            return;
+        }
+        // Even with a key, Azure can't run without AZURE_API_BASE.
+        assert!(!credentials_available("azure/my-deployment"));
     }
 
     #[test]

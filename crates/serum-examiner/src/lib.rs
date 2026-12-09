@@ -58,18 +58,20 @@ pub struct Judgment {
 
 /// Errors an examiner may raise.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ExaminerError {
-    /// The backing provider is not available in this build / configuration.
-    #[error("examiner provider unavailable: {0}")]
+    /// The backing judge is not available (used by custom examiners).
+    #[error("examiner unavailable: {0}")]
     Unavailable(String),
 
-    /// The provider returned a response the examiner could not parse.
+    /// The judge replied, but without a readable 0–10 grade.
     #[error("could not parse examiner response: {0}")]
     Parse(String),
 
-    /// Transport / provider error (used by real, network-backed examiners).
-    #[error("examiner transport error: {0}")]
-    Transport(String),
+    /// The judge model's provider call failed. The source keeps the typed
+    /// [`serum_llm::LlmError`] (missing key, rate limit, timeout, …).
+    #[error("judge call failed: {0}")]
+    Provider(#[from] serum_llm::LlmError),
 }
 
 /// The LLM-as-judge abstraction. Implementations grade a candidate response and
@@ -154,20 +156,6 @@ impl Examiner for MockExaminer {
     }
 }
 
-/// Map an [`serum_llm::LlmError`] onto an [`ExaminerError`].
-fn map_llm_error(e: serum_llm::LlmError) -> ExaminerError {
-    use serum_llm::LlmError as L;
-    match e {
-        L::UnknownProvider(_)
-        | L::InvalidModel(_)
-        | L::MissingApiKey(_)
-        | L::MissingBaseUrl(_)
-        | L::Unsupported(_, _) => ExaminerError::Unavailable(e.to_string()),
-        L::Parse { .. } | L::Refused { .. } => ExaminerError::Parse(e.to_string()),
-        L::Transport { .. } | L::Api { .. } => ExaminerError::Transport(e.to_string()),
-    }
-}
-
 /// A real, provider-backed examiner (LLM-as-judge) built on [`serum_llm::LlmClient`].
 ///
 /// It renders the [`JudgeRequest`] into a scoring prompt, asks the judge model
@@ -234,7 +222,7 @@ impl Examiner for LlmExaminer {
             .client
             .complete(&self.model, &messages)
             .await
-            .map_err(map_llm_error)?;
+            .map_err(ExaminerError::Provider)?;
 
         let score = serum_core::extract_numeric_score(&completion.text).ok_or_else(|| {
             ExaminerError::Parse(format!(
@@ -317,7 +305,10 @@ mod tests {
             .judge(&JudgeRequest::new("i", "e", "a"))
             .await
             .unwrap_err();
-        assert!(matches!(err, ExaminerError::Unavailable(_)));
+        assert!(matches!(
+            err,
+            ExaminerError::Provider(serum_llm::LlmError::UnknownProvider(_))
+        ));
     }
 
     #[test]

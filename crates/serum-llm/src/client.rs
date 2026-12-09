@@ -27,7 +27,7 @@ pub const DEFAULT_MAX_RETRIES: u32 = 3;
 /// Construct one with [`LlmClient::from_env`] (reads keys/base URLs by litellm
 /// convention) or via [`LlmClient::builder`] for explicit configuration, then
 /// call [`LlmClient::complete`] with a `provider/model` string.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LlmClient {
     http: reqwest::Client,
     /// Explicit per-provider API keys (override env).
@@ -37,6 +37,21 @@ pub struct LlmClient {
     max_tokens: u32,
     max_retries: u32,
     retry_base_delay: Duration,
+}
+
+/// Never print API keys: `Debug` shows which providers have an explicit key,
+/// not the keys themselves.
+impl std::fmt::Debug for LlmClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut providers: Vec<&String> = self.keys.keys().collect();
+        providers.sort();
+        f.debug_struct("LlmClient")
+            .field("explicit_keys_for", &providers)
+            .field("base_urls", &self.base_urls)
+            .field("max_tokens", &self.max_tokens)
+            .field("max_retries", &self.max_retries)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for LlmClient {
@@ -148,11 +163,11 @@ impl LlmClient {
         let req = self
             .http
             .post(format!("{}/v1/messages", base.trim_end_matches('/')))
-            .header("x-api-key", key)
+            .header("x-api-key", &key)
             .header("anthropic-version", anthropic::API_VERSION)
             .json(&body);
 
-        let v = self.send(spec.name, req).await?;
+        let v = self.send(spec.name, req, Some(&key)).await?;
         anthropic::parse_response(requested, &v)
     }
 
@@ -177,7 +192,7 @@ impl LlmClient {
             format!("{}/chat/completions", base.trim_end_matches('/'))
         };
         let mut req = self.http.post(url).json(&body);
-        if let Some(k) = key {
+        if let Some(k) = &key {
             req = if azure {
                 req.header("api-key", k)
             } else {
@@ -185,7 +200,7 @@ impl LlmClient {
             };
         }
 
-        let v = self.send(spec.name, req).await?;
+        let v = self.send(spec.name, req, key.as_deref()).await?;
         openai::parse_response(model_id, &v)
     }
 
@@ -199,7 +214,7 @@ impl LlmClient {
             .resolve_key(spec)?
             .ok_or_else(|| LlmError::MissingApiKey(spec.name.to_string()))?;
         let base = self.resolve_base_url(spec)?;
-        let body = gemini::build_body(messages);
+        let body = gemini::build_body(messages, self.max_tokens);
         let url = gemini::build_url(&base, model_id);
 
         // The key travels in a header, never the URL, so it cannot leak into
@@ -207,17 +222,24 @@ impl LlmClient {
         let req = self
             .http
             .post(url)
-            .header("x-goog-api-key", key)
+            .header("x-goog-api-key", &key)
             .json(&body);
 
-        let v = self.send(spec.name, req).await?;
+        let v = self.send(spec.name, req, Some(&key)).await?;
         gemini::parse_response(model_id, &v)
     }
 
-    /// Send a request, retrying transient failures (429, 5xx, timeouts,
-    /// connection errors) with exponential backoff and jitter, honouring a
-    /// server-supplied `Retry-After`. Returns the decoded JSON body.
-    async fn send(&self, provider: &str, req: reqwest::RequestBuilder) -> Result<Value, LlmError> {
+    /// Send a request, retrying transient failures (429, 5xx, timeouts —
+    /// including a body that stalls after the headers — and connection
+    /// errors) with exponential backoff and jitter, honouring a server-supplied
+    /// `Retry-After`. Returns the decoded JSON body. `secret` is redacted from
+    /// any error body.
+    async fn send(
+        &self,
+        provider: &str,
+        req: reqwest::RequestBuilder,
+        secret: Option<&str>,
+    ) -> Result<Value, LlmError> {
         let mut attempt = 0u32;
         loop {
             // JSON bodies are buffered, so the builder is always cloneable.
@@ -225,25 +247,34 @@ impl LlmClient {
                 provider: provider.to_string(),
                 message: "request body is not retryable".into(),
             })?;
-            match this_try.send().await {
-                Ok(resp) => {
-                    let status = resp.status();
-                    let retryable = status.as_u16() == 429 || status.is_server_error();
-                    if retryable && attempt < self.max_retries {
-                        let wait = retry_after(&resp)
-                            .unwrap_or_else(|| backoff(self.retry_base_delay, attempt));
-                        tokio::time::sleep(wait).await;
-                        attempt += 1;
-                        continue;
-                    }
-                    return read_json(provider, resp).await;
-                }
-                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < self.max_retries => {
+            let can_retry = attempt < self.max_retries;
+            let resp = match this_try.send().await {
+                Ok(resp) => resp,
+                Err(e) if (e.is_timeout() || e.is_connect()) && can_retry => {
                     tokio::time::sleep(backoff(self.retry_base_delay, attempt)).await;
                     attempt += 1;
+                    continue;
                 }
                 Err(e) => return Err(transport(provider, e)),
+            };
+            let status = resp.status();
+            if (status.as_u16() == 429 || status.is_server_error()) && can_retry {
+                let wait =
+                    retry_after(&resp).unwrap_or_else(|| backoff(self.retry_base_delay, attempt));
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+                continue;
             }
+            let text = match resp.text().await {
+                Ok(t) => t,
+                Err(e) if e.is_timeout() && can_retry => {
+                    tokio::time::sleep(backoff(self.retry_base_delay, attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
+                Err(e) => return Err(transport(provider, e)),
+            };
+            return decode(provider, status, &text, secret);
         }
     }
 }
@@ -251,14 +282,19 @@ impl LlmClient {
 /// Azure OpenAI chat URL. With `AZURE_API_VERSION` set, use the classic
 /// deployment route (`/openai/deployments/{model}/chat/completions?api-version=`);
 /// otherwise the v1 route (`/openai/v1/chat/completions`, model in the body).
-/// A base that already contains `/openai` is used as given.
+/// A base that already contains `/openai` is used as given, with the
+/// `api-version` query added when configured.
 fn azure_chat_url(base: &str, deployment: &str) -> String {
     let base = base.trim_end_matches('/');
     let version = std::env::var("AZURE_API_VERSION")
         .ok()
         .filter(|v| !v.is_empty());
     if base.contains("/openai") {
-        return format!("{base}/chat/completions");
+        let url = format!("{base}/chat/completions");
+        return match version {
+            Some(v) if !url.contains("api-version=") => format!("{url}?api-version={v}"),
+            _ => url,
+        };
     }
     match version {
         Some(v) => {
@@ -316,29 +352,46 @@ fn transport(provider: &str, e: reqwest::Error) -> LlmError {
 }
 
 /// Check the HTTP status and decode the JSON body, mapping non-success to
-/// [`LlmError::Api`] and decode failures to [`LlmError::Parse`].
-async fn read_json(provider: &str, resp: reqwest::Response) -> Result<Value, LlmError> {
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| transport(provider, e))?;
-
+/// [`LlmError::Api`] (body clipped and `secret` redacted) and decode failures
+/// to [`LlmError::Parse`]. Redirects are not followed, so a 3xx is an error
+/// too — an API key must never be replayed to another host.
+fn decode(
+    provider: &str,
+    status: reqwest::StatusCode,
+    text: &str,
+    secret: Option<&str>,
+) -> Result<Value, LlmError> {
     if !status.is_success() {
-        let mut body = text;
-        body.truncate(2048);
+        let mut body = clip(text, 2048);
+        if let Some(secret) = secret.filter(|s| s.len() >= 8) {
+            body = body.replace(secret, "[redacted]");
+        }
         return Err(LlmError::Api {
             provider: provider.to_string(),
             status: status.as_u16(),
             body,
         });
     }
-
-    serde_json::from_str(&text).map_err(|e| LlmError::Parse {
+    serde_json::from_str(text).map_err(|e| LlmError::Parse {
         provider: provider.to_string(),
         message: format!("invalid JSON: {e}"),
     })
 }
 
+/// The first `max` bytes of `s`, cut on a UTF-8 character boundary.
+pub(crate) fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
 /// Builder for [`LlmClient`] with explicit keys / base URLs.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct LlmClientBuilder {
     keys: HashMap<String, String>,
     base_urls: HashMap<String, String>,
@@ -346,6 +399,17 @@ pub struct LlmClientBuilder {
     timeout: Option<Duration>,
     max_retries: Option<u32>,
     retry_base_delay: Option<Duration>,
+}
+
+impl std::fmt::Debug for LlmClientBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut providers: Vec<&String> = self.keys.keys().collect();
+        providers.sort();
+        f.debug_struct("LlmClientBuilder")
+            .field("explicit_keys_for", &providers)
+            .field("base_urls", &self.base_urls)
+            .finish_non_exhaustive()
+    }
 }
 
 fn env_u64(name: &str) -> Option<u64> {
@@ -404,6 +468,10 @@ impl LlmClientBuilder {
             .connect_timeout(Duration::from_secs(10).min(timeout))
             .timeout(timeout)
             .user_agent(concat!("serum/", env!("CARGO_PKG_VERSION")))
+            // Never follow redirects: provider keys travel in custom headers
+            // (x-api-key, api-key, x-goog-api-key) that reqwest would replay
+            // to whatever host a redirect points at.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         LlmClient {
@@ -484,6 +552,26 @@ mod tests {
             c.resolve_key(spec).unwrap(),
             Some("sk-explicit".to_string())
         );
+    }
+
+    #[test]
+    fn debug_never_prints_keys() {
+        let c = LlmClient::builder()
+            .api_key("openai", "sk-very-secret-key")
+            .build();
+        let dbg = format!("{c:?}");
+        assert!(!dbg.contains("sk-very-secret-key"), "{dbg}");
+        assert!(dbg.contains("openai"));
+        let b = LlmClient::builder().api_key("gemini", "AIza-secret-value");
+        assert!(!format!("{b:?}").contains("AIza-secret-value"));
+    }
+
+    #[test]
+    fn clip_respects_utf8_boundaries() {
+        let s = "é".repeat(2000); // 4000 bytes, 2 per char
+        let c = clip(&s, 2047);
+        assert!(c.ends_with('…'));
+        assert!(clip("short", 10) == "short");
     }
 
     #[test]
