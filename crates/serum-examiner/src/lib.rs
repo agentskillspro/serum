@@ -331,3 +331,8 @@ mod tests {
         assert!(rendered.contains("input: notes"));
     }
 }
+
+/// Compiles the README examples as doctests so they never drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;

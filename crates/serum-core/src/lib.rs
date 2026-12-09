@@ -50,3 +50,8 @@ pub use error::{CoreError, Result};
 pub use score::{
     cosine_similarity, extract_numeric_score, literal_match, literal_recall, semantic_consistency,
 };
+
+/// Compiles the README examples as doctests so they never drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;

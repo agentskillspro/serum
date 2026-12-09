@@ -79,3 +79,8 @@ pub const DEFAULT_ANTHROPIC_MODEL: &str = anthropic::DEFAULT_MODEL;
 
 /// [`DEFAULT_ANTHROPIC_MODEL`] as a litellm `provider/model` string.
 pub const DEFAULT_ANTHROPIC_SPEC: &str = "anthropic/claude-sonnet-5-5";
+
+/// Compiles the README examples as doctests so they never drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;

@@ -349,3 +349,8 @@ mod tests {
         assert_ne!(a.public_key_hex(), b.public_key_hex());
     }
 }
+
+/// Compiles the README examples as doctests so they never drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
