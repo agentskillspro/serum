@@ -6,12 +6,15 @@ name: Release
 #   3. publish the crates to crates.io (needs secret CARGO_REGISTRY_TOKEN),
 #   4. publish the npm wrapper + platform packages (needs secret NPM_TOKEN),
 #   5. publish the GitHub Release only once every registry publish succeeded.
+#   6. move the floating major tag (`v0`, `v1`, ...) that GitHub Action users pin
+#      (`uses: agentskillspro/serum@v0`) to this release.
 # Every step fails loudly, and re-running a failed release is safe: crates and
 # npm packages already published at this version are skipped.
 
 on:
   push:
-    tags: ['v*']
+    # Full versions only: moving the floating `v0` tag must not start a release.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
 
 permissions:
   contents: read
@@ -181,3 +184,13 @@ jobs:
       - run: gh release edit "v${{ needs.version.outputs.version }}" --draft=false -R "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        if: needs.version.outputs.prerelease != 'true'
+      - name: Move the floating major tag
+        if: needs.version.outputs.prerelease != 'true'
+        run: |
+          major="v${VERSION%%.*}"
+          git tag -f "$major" "v$VERSION^{commit}"
+          git push -f origin "refs/tags/$major"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
