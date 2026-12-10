@@ -34,7 +34,12 @@ First public release.
   an AGENTS.md snippet); `serum --help` points to it.
 - `serum mcp`: an MCP stdio server exposing doctor, list_batteries, show_battery, plan, assess,
   compare, verify, init_battery and report; each tool runs the CLI with `--json`.
-- `--dry-run --json` returns the plan as JSON; with `--json`, errors are JSON on stdout too.
+- `--dry-run --json` returns the plan as JSON, with `valid` (the command is correct) reported
+  separately from `ready` (keys / local models present here); with `--json`, errors are JSON on
+  stdout too.
+- Scorecard JSON always includes `judge`, `examiner_score`, `judge_reasoning` and `error` (`null`
+  when empty), so scripts can rely on the shape.
+- Agent usability is tested with Codex and Claude Code (`scripts/agent-eval`).
 - `verify --json` reports `valid`, `signer_matches`, `battery_matches` and the scorecard's headline
   fields separately (score fields only when the signature is valid).
 - `compare` adds `caveats` when the top two are within 5 AQ or fewer than 10 probes were scored.

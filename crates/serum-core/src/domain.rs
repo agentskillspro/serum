@@ -233,7 +233,7 @@ pub struct ProbeResult {
     #[serde(default)]
     pub literal_recall: f64,
     /// Examiner (LLM-as-judge) score in `[0, 10]`, if judged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub examiner_score: Option<f64>,
     /// Semantic similarity to the expected output in `[0, 1]`, if embedded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,11 +242,11 @@ pub struct ProbeResult {
     #[serde(default)]
     pub response: String,
     /// The examiner's justification for its score, when it gave one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub judge_reasoning: Option<String>,
     /// Set when the probe could not be run or graded (provider error, judge
     /// reply without a score). Errored probes are excluded from the rates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -348,7 +348,7 @@ pub struct Assessment {
     pub mode: RunMode,
     /// The examiner (judge) that graded the responses, e.g.
     /// `anthropic/claude-sonnet-5-5` or `mock-examiner`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub judge: Option<String>,
     /// Cognitive AQ on the 0–100 scale.
     pub aq: f64,
@@ -507,6 +507,23 @@ mod tests {
         let a = Assessment::compute("Demo", "0.1.0", "cand", vec![ProbeResult::errored(&p, "x")]);
         assert_eq!(a.errors, 1);
         assert_eq!(a.aq, 0.0);
+    }
+
+    #[test]
+    fn scorecard_fields_are_always_present_for_scripts() {
+        let p = probe("p1", "Summarize", "alpha");
+        let a = Assessment::compute(
+            "Demo",
+            "1",
+            "c",
+            vec![ProbeResult::evaluate(&p, "alpha", None, None)],
+        );
+        let v = serde_json::to_value(&a).unwrap();
+        assert!(v.as_object().unwrap().contains_key("judge"));
+        let r = v["probe_results"][0].as_object().unwrap();
+        for k in ["examiner_score", "judge_reasoning", "error"] {
+            assert!(r.contains_key(k), "{k} missing");
+        }
     }
 
     #[test]

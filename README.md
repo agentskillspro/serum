@@ -210,8 +210,9 @@ serum is built to be driven by coding agents (Claude Code, Codex, Cursor, …) a
 - **CI:** `uses: agentskillspro/serum@main` installs serum in GitHub Actions (or `scripts/install.sh`
   anywhere).
 
-We test this with Codex: agents given only the `serum` binary complete model selection, battery
-writing, a CI gate and scorecard verification, through both the CLI and MCP.
+We test this with Codex and Claude Code ([`scripts/agent-eval`](scripts/agent-eval)): agents given
+only the `serum` binary complete model selection, battery writing, a CI gate and scorecard
+verification, through both the CLI and MCP, and pass every automated check.
 
 ## Optional: AgentSkillsPro account
 

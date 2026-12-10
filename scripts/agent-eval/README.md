@@ -24,11 +24,33 @@ python3 scripts/agent-eval/analyze.py cli     # every command / MCP call, failur
 python3 scripts/agent-eval/grade.py cli mcp   # objective PASS/fail per check
 ```
 
-`run.sh` uses the [Codex CLI](https://github.com/openai/codex) (`codex exec`), sandboxed to the
-task directory with network access for the local Ollama. Results from 2026-12-10 (gpt-6-astra):
+Two agents are supported, with the same tasks, prompts and grading:
+
+- `run.sh`: the [Codex CLI](https://github.com/openai/codex) (`codex exec`), sandboxed to the task
+  directory with network access for the local Ollama.
+- `run-claude.sh`: [Claude Code](https://claude.com/claude-code) (`claude -p`), with Bash, Read,
+  Write, Edit, Glob and Grep allowed and web fetch/search disallowed; `MCP=1` adds serum as MCP
+  tools (`--mcp-config`, `--strict-mcp-config`).
+
+```bash
+bash scripts/agent-eval/setup.sh claude-cli && bash scripts/agent-eval/run-claude.sh claude-cli
+bash scripts/agent-eval/setup.sh claude-mcp && MCP=1 PROMPTS=scripts/agent-eval/prompts-mcp.sh \
+  bash scripts/agent-eval/run-claude.sh claude-mcp
+python3 scripts/agent-eval/grade.py claude-cli claude-mcp
+```
+
+Results from 2026-12-10, Codex (gpt-6-astra):
 
 | | before (`serum` 0.1 dev, 2026-12-09) | after: CLI | after: MCP |
 |---|---|---|---|
 | Objective checks passed | 9 / 11 | 11 / 11 | 11 / 11 |
 | Failed commands | 13 | 2 (expected `verify` exits) | 3 (agent's own `rg`/`python`) |
 | CI task | self-hosted runner, could not install serum | `uses: agentskillspro/serum@main` | same |
+
+Claude Code (claude-opus-5-5), same day:
+
+| | CLI | MCP | CLI, after fixes below |
+|---|---|---|---|
+| Objective checks passed | 11 / 11 | 11 / 11 | 11 / 11 |
+| Failed commands | 2 | 1 | 0 |
+| Notes | set a fake `ANTHROPIC_API_KEY` to make `--dry-run` report `ready`; a script assumed `probe_results[].error` always exists | used only MCP tools for three of four tasks | plans now report `"valid": true` separately from `ready`; scorecard fields are always present |

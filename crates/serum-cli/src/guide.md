@@ -36,8 +36,12 @@ mock (labelled). `--offline` never calls a model provider.
 ### Validate a run and see where data goes (calls nothing)
 
     serum compare legal -m openai/gpt-4o-mini -m ollama/llama3.2 --judge anthropic/claude-sonnet-5-5 --dry-run --json
-    → {"dry_run": true, "battery": {...}, "candidates": [{"kind", "label", "destination"}],
+    → {"dry_run": true, "valid": true, "battery": {...}, "candidates": [{"kind", "label", "destination"}],
        "judge": {"kind", "model", "destination"}, "ready": bool, "warnings": [...], "data_flow": "..."}
+
+Exit 0 with `"valid": true` means the command is correct (battery, every model string, flags) —
+that is what "prove the command works" means without keys. `"ready": false` only says the keys or
+local models it needs are missing *here* (see `warnings`); do not fake keys to make it true.
 
 The candidate receives each probe's instruction and input; the judge also receives the reference
 answer and the candidate's answer. When every candidate is `ollama/…`, a local Ollama judge is preferred.
@@ -61,7 +65,8 @@ scored): results vary run to run, so report them to the user instead of declarin
        "probe_results": [{"probe_id", "family", "examiner_score", "literal_recall", "literal_match",
                           "response", "judge_reasoning", "error"}]}
 
-`--responses` takes a JSON object mapping probe id → answer. `serum report run.json` re-renders saved
+Every field listed above is always present (`null` when empty). `--responses` takes a JSON object
+mapping probe id → answer. `serum report run.json` re-renders saved
 results (`--format text|markdown|junit|json`).
 
 ### Test the user's own agent or app

@@ -778,6 +778,9 @@ fn plan_json(plan: &Plan, warnings: &[String]) -> serde_json::Value {
     };
     serde_json::json!({
         "dry_run": true,
+        // Everything checked: battery, every model string, flags. `ready`
+        // separately says whether the keys / local models exist here.
+        "valid": true,
         "battery": {
             "name": p.name, "version": p.version, "probes": p.probes.len(),
             "vertical": p.vertical, "source": plan.battery.source,
