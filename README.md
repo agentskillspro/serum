@@ -240,7 +240,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.
 
 ## Related
 
-Serum is part of the AgentSkillsPro open-source family: [pruf](https://pruf.agentskillspro.com)
+Serum is part of the AgentSkillsPro open-source family: [promptel](https://promptel.agentskillspro.com)
+(can I write this prompt once and ship it anywhere?), [pruf](https://pruf.agentskillspro.com)
 (does a skill fire?), [kungfu](https://kungfu.agentskillspro.com) (is it safe?), and
 **serum** (which model should run it?). Docs and an in-browser playground are at
 **[serum.agentskillspro.com](https://serum.agentskillspro.com)**.
