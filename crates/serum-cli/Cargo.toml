@@ -31,7 +31,7 @@ serum-engine.workspace = true
 serum-examiner.workspace = true
 serum-sign = { workspace = true, features = ["keygen"] }
 clap.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "time", "net"] }
+tokio = { workspace = true, features = ["process", "io-util", "io-std", "time", "net", "sync"] }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

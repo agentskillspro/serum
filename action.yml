@@ -1,0 +1,29 @@
+name: Set up serum
+description: Install the serum CLI to test how LLMs and agents behave in your domain, and gate CI on it.
+author: AgentSkillsPro
+branding:
+  icon: check-circle
+  color: purple
+inputs:
+  version:
+    description: Release tag to install (e.g. v0.1.0), or "latest". Falls back to building this action's source when no release binary exists.
+    required: false
+    default: latest
+outputs:
+  version:
+    description: The installed `serum --version`.
+    value: ${{ steps.check.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - name: Install serum
+      shell: bash
+      env:
+        SERUM_VERSION: ${{ inputs.version }}
+        SERUM_INSTALL_DIR: ${{ runner.temp }}/serum-bin
+        SERUM_SOURCE_DIR: ${{ github.action_path }}
+      run: bash "${{ github.action_path }}/scripts/install.sh"
+    - name: Check serum
+      id: check
+      shell: bash
+      run: echo "version=$(serum --version)" >> "$GITHUB_OUTPUT"

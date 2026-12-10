@@ -10,6 +10,7 @@ mod batteries;
 mod candidates;
 #[cfg(feature = "cloud")]
 mod cloud;
+mod mcp;
 mod providers;
 mod report;
 mod signing;
@@ -38,7 +39,14 @@ const EXIT_BELOW_THRESHOLD: u8 = 2;
     about = "Find the right LLM for your domain, catch behavior regressions in CI, and test your own agent."
 )]
 #[command(
-    after_help = "Start here:  serum doctor\nDocs:        https://serum.agentskillspro.com/docs/"
+    after_help = concat!(
+        "Start here:  serum doctor\n",
+        "AI agents:   serum guide   (complete reference: JSON shapes, exit codes, CI, MCP)\n",
+        "             every reporting command takes --json; exit 0 ok, 1 error, 2 --min-aq gate failed\n",
+        "             serum mcp     (the same commands as MCP tools)\n",
+        "CI install:  cargo install serum-cli · npm i -g @agentskillspro/serum · GitHub Actions: uses: agentskillspro/serum@main\n",
+        "Docs:        https://serum.agentskillspro.com/docs/"
+    )
 )]
 struct Cli {
     #[command(subcommand)]
@@ -125,6 +133,15 @@ enum Commands {
         #[arg(long)]
         allow_partial: bool,
     },
+
+    /// Print the complete reference for AI agents and scripts (JSON shapes, exit codes, CI, MCP).
+    Guide,
+
+    /// Serve serum to AI agents over MCP (stdio): doctor, plan, assess, compare, verify, ...
+    ///
+    /// Add it to an agent, e.g. `claude mcp add serum -- serum mcp` or
+    /// `codex mcp add serum -- serum mcp`.
+    Mcp,
 
     /// List, inspect, or download batteries.
     Batteries {
@@ -306,9 +323,26 @@ async fn main() -> ExitCode {
         Err(e) => {
             let style = Style::detect_stderr();
             eprintln!("{} {e:#}", style.bold(&style.red("error:")));
+            // Scripts and agents that asked for JSON always get JSON on stdout.
+            if json_requested() {
+                println!(
+                    "{}",
+                    serde_json::json!({ "error": format!("{e:#}"), "exit_code": 1 })
+                );
+            }
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the command line asks for JSON output.
+fn json_requested() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().enumerate().any(|(i, a)| {
+        a == "--json"
+            || a == "--format=json"
+            || (a == "--format" && args.get(i + 1).is_some_and(|v| v == "json"))
+    })
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
@@ -340,6 +374,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             min_aq,
             allow_partial,
         } => report_cmd(&files, format, out.as_deref(), min_aq, allow_partial),
+        Commands::Mcp => mcp::serve().await.map(|_| ExitCode::SUCCESS),
+        Commands::Guide => {
+            print!("{}", include_str!("guide.md"));
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Batteries { action } => batteries_cmd(action).await.map(|_| ExitCode::SUCCESS),
         Commands::Init {
             path,
@@ -670,7 +709,11 @@ async fn validate(plan: &Plan, opts: &RunOpts, dry_run: bool) -> Result<Vec<Stri
     }
     for m in &models {
         if !providers::is_ready(m).await {
-            let msg = format!("`{m}` is not ready: {}", providers::not_ready_hint(m));
+            let hint = match providers::ollama_hint(m).await {
+                Some(h) => h,
+                None => providers::not_ready_hint(m),
+            };
+            let msg = format!("`{m}` is not ready: {hint}");
             if dry_run {
                 warnings.push(msg);
             } else {
@@ -681,8 +724,13 @@ async fn validate(plan: &Plan, opts: &RunOpts, dry_run: bool) -> Result<Vec<Stri
     // A CI gate must measure something real.
     if opts.min_aq.is_some() {
         if plan.candidates.iter().any(|c| !c.is_measurement()) {
-            let msg = "--min-aq needs a real candidate, but no provider is ready so only the \
-                       built-in mock would answer. Set a provider key, or pass -m/--cmd/--responses.";
+            let msg = if opts.offline {
+                "--min-aq needs a real candidate, but with --offline and no --cmd/--responses only \
+                 the built-in mock would answer. Pass --cmd or --responses, or drop --offline."
+            } else {
+                "--min-aq needs a real candidate, but no provider is ready so only the \
+                 built-in mock would answer. Set a provider key, or pass -m/--cmd/--responses."
+            };
             if dry_run {
                 warnings.push(msg.into());
             } else {
@@ -703,8 +751,54 @@ async fn validate(plan: &Plan, opts: &RunOpts, dry_run: bool) -> Result<Vec<Stri
 }
 
 /// Print the plan: one line to stderr before a run, the full plan for --dry-run.
-fn show_plan(plan: &Plan, dry_run: bool, warnings: &[String]) {
+/// The plan as JSON, for `--dry-run --json` and agents.
+fn plan_json(plan: &Plan, warnings: &[String]) -> serde_json::Value {
     let p = &plan.battery.psyche;
+    let cand = |c: &CandSpec| match c {
+        CandSpec::Model(m) => serde_json::json!({
+            "kind": "model", "label": m, "destination": providers::destination(m)
+        }),
+        CandSpec::Cmd(cmd) => serde_json::json!({
+            "kind": "command", "label": cmd, "destination": "local process"
+        }),
+        CandSpec::Replay { label, path } => serde_json::json!({
+            "kind": "replay", "label": label, "responses": path, "destination": "none"
+        }),
+        CandSpec::Mock => serde_json::json!({
+            "kind": "mock", "label": "mock", "destination": "none", "measurement": false
+        }),
+    };
+    let judge = match &plan.judge {
+        JudgeSpec::Model(m) => serde_json::json!({
+            "kind": "model", "model": m, "destination": providers::destination(m)
+        }),
+        JudgeSpec::Mock { chosen } => serde_json::json!({
+            "kind": "mock", "model": "mock-examiner", "destination": "none", "chosen": chosen
+        }),
+    };
+    serde_json::json!({
+        "dry_run": true,
+        "battery": {
+            "name": p.name, "version": p.version, "probes": p.probes.len(),
+            "vertical": p.vertical, "source": plan.battery.source,
+        },
+        "candidates": plan.candidates.iter().map(cand).collect::<Vec<_>>(),
+        "judge": judge,
+        "ready": warnings.is_empty(),
+        "warnings": warnings,
+        "data_flow": "The candidate receives each probe's instruction and input. The judge receives the instruction, input, reference answer and the candidate's answer.",
+    })
+}
+
+fn show_plan(plan: &Plan, dry_run: bool, warnings: &[String], json: bool) {
+    let p = &plan.battery.psyche;
+    if dry_run && json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan_json(plan, warnings)).unwrap_or_default()
+        );
+        return;
+    }
     if dry_run {
         let style = Style::detect();
         println!("{}", style.bold("Plan (dry run, nothing was called)"));
@@ -941,7 +1035,12 @@ async fn assess(
         judge,
     };
     let warnings = validate(&plan, &opts, opts.dry_run).await?;
-    show_plan(&plan, opts.dry_run, &warnings);
+    show_plan(
+        &plan,
+        opts.dry_run,
+        &warnings,
+        opts.format() == Format::Json,
+    );
     if opts.dry_run {
         return Ok(ExitCode::SUCCESS);
     }
@@ -992,7 +1091,12 @@ async fn compare(
         judge,
     };
     let warnings = validate(&plan, &opts, opts.dry_run).await?;
-    show_plan(&plan, opts.dry_run, &warnings);
+    show_plan(
+        &plan,
+        opts.dry_run,
+        &warnings,
+        opts.format() == Format::Json,
+    );
     if opts.dry_run {
         return Ok(ExitCode::SUCCESS);
     }
@@ -1310,36 +1414,110 @@ fn score(
     Ok(())
 }
 
+/// `verify --json`: every check reported separately, with the scorecard's
+/// headline fields flattened (filled only when the signature is valid).
+fn verify_json(file: &Path, pubkey: Option<&str>, battery: Option<&str>) -> Result<ExitCode> {
+    use serde_json::{json, Value};
+    let mut out = json!({
+        "file": file.display().to_string(),
+        "valid": false,
+        "signer_matches": Value::Null,
+        "battery_matches": Value::Null,
+        "key_id": Value::Null,
+        "signed_at": Value::Null,
+        "psyche": Value::Null,
+        "psyche_version": Value::Null,
+        "candidate": Value::Null,
+        "mode": Value::Null,
+        "judge": Value::Null,
+        "aq": Value::Null,
+        "level": Value::Null,
+        "battery_sha256": Value::Null,
+        "error": Value::Null,
+    });
+    let envelope = std::fs::read_to_string(file)
+        .map_err(|e| format!("reading {}: {e}", file.display()))
+        .and_then(|raw| {
+            serde_json::from_str::<serum_sign::SignedEnvelope>(&raw)
+                .map_err(|e| format!("{} is not a signed serum scorecard: {e}", file.display()))
+        });
+    let envelope = match envelope {
+        Ok(e) => e,
+        Err(e) => {
+            out["error"] = json!(e);
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    match envelope.verify() {
+        Err(e) => out["error"] = json!(e.to_string()),
+        Ok(()) => {
+            let p = &envelope.payload;
+            let card = &p["scorecard"];
+            out["valid"] = json!(true);
+            out["key_id"] = json!(envelope.signature.key_id);
+            out["signed_at"] = p["signed_at"].clone();
+            for k in [
+                "psyche",
+                "psyche_version",
+                "candidate",
+                "mode",
+                "judge",
+                "aq",
+                "level",
+            ] {
+                out[k] = card[k].clone();
+            }
+            out["battery_sha256"] = p["battery"]["sha256"].clone();
+            if let Some(pk) = pubkey {
+                let ok = envelope.verify_with_key(pk).is_ok();
+                out["signer_matches"] = json!(ok);
+                if !ok {
+                    out["error"] = json!(format!(
+                        "signed by key {}, not {pk}",
+                        envelope.signature.key_id
+                    ));
+                }
+            }
+            if let Some(b) = battery {
+                let loaded = batteries::load(b)?;
+                let want = serum_sign::sha256_hex(loaded.raw.as_bytes());
+                let ok = p["battery"]["sha256"].as_str() == Some(want.as_str());
+                out["battery_matches"] = json!(ok);
+                if !ok && out["error"].is_null() {
+                    out["error"] = json!(format!("produced with a different battery than `{b}`"));
+                }
+            }
+        }
+    }
+    let passed = out["valid"] == json!(true)
+        && out["signer_matches"] != json!(false)
+        && out["battery_matches"] != json!(false);
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 fn verify(
     file: &Path,
     pubkey: Option<&str>,
     battery: Option<&str>,
     json: bool,
 ) -> Result<ExitCode> {
+    if json {
+        return verify_json(file, pubkey, battery);
+    }
     let style = Style::detect();
     let (payload, key_id) = match signing::verify(file, pubkey, battery) {
         Ok(v) => v,
         Err(e) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "valid": false, "error": format!("{e:#}") })
-                );
-            } else {
-                eprintln!("{} {e:#}", style.bold(&style.red("INVALID")));
-            }
+            eprintln!("{} {e:#}", style.bold(&style.red("INVALID")));
             return Ok(ExitCode::FAILURE);
         }
     };
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "valid": true, "key_id": key_id, "payload": payload,
-            }))?
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
     let card = &payload["scorecard"];
     println!(
         "{} signed by key {} at {}",

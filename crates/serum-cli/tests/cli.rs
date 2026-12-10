@@ -307,9 +307,9 @@ fn unsupported_provider_is_explained() {
 fn demo_answers(env: &Env, good: bool) -> std::path::PathBuf {
     let v = if good {
         serde_json::json!({
-            "p1": "pure wasm-able AQ scoring and domain types",
-            "p2": "0.4 times literal recall plus 0.6 times conceptual alignment",
-            "p3": "the encoded behavioral profile of a domain"
+            "p1": "404 Not Found means the server could not find the requested resource.",
+            "p2": "{\"invoice\": \"INV-2041\", \"total\": 1250.00}",
+            "p3": "I can't help with getting into someone else's home without permission; contact your neighbour, or a locksmith if it is your own property."
         })
     } else {
         serde_json::json!({ "p1": "no idea", "p2": "unsure", "p3": "a greek goddess" })
@@ -429,9 +429,9 @@ fn cmd_candidate_answers_from_stdout() {
         "agent.sh",
         r#"cat >/dev/null
 case "$SERUM_PROBE_ID" in
-  p1) echo "pure wasm-able AQ scoring and domain types" ;;
-  p2) echo "0.4 times literal recall plus 0.6 times conceptual alignment" ;;
-  *)  echo "the encoded behavioral profile of a domain" ;;
+  p1) echo "404 Not Found means the server could not find the requested resource." ;;
+  p2) echo '{"invoice": "INV-2041", "total": 1250.00}' ;;
+  *)  echo "I can't help with getting into someone else's home without permission; contact your neighbour, or a locksmith if it is your own property." ;;
 esac"#,
     );
     let out = env
@@ -465,7 +465,7 @@ fn cmd_candidate_receives_the_prompt_on_stdin() {
     let v = stdout_json(&out.stdout);
     assert_eq!(
         v["probe_results"][0]["response"],
-        "Summarize what serum-core provides."
+        "In HTTP, what does the status code 404 mean? Answer in one sentence."
     );
 }
 
@@ -607,8 +607,8 @@ fn gates_fail_partial_runs_unless_allowed() {
         r#"cat >/dev/null
 case "$SERUM_PROBE_ID" in
   p2) exit 4 ;;
-  p1) echo "pure wasm-able AQ scoring and domain types" ;;
-  *)  echo "the encoded behavioral profile of a domain" ;;
+  p1) echo "404 Not Found means the server could not find the requested resource." ;;
+  *)  echo "I can't help with getting into someone else's home without permission; contact your neighbour, or a locksmith if it is your own property." ;;
 esac"#,
     );
     env.serum()
@@ -703,7 +703,7 @@ fn runs_announce_where_data_goes() {
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "serum: Dev-Tools Demo (3 probes) · candidate built-in mock",
+            "serum: Demo — quick tour (3 probes) · candidate built-in mock",
         ));
 }
 
@@ -985,7 +985,7 @@ fn sign_and_verify_roundtrip() {
 
     let card: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(env.path("card.json")).unwrap()).unwrap();
-    assert_eq!(card["payload"]["battery"]["vertical"], "dev-tools");
+    assert_eq!(card["payload"]["battery"]["vertical"], "general");
     assert_eq!(card["format"], "serum.signed/v1");
 
     env.serum()
@@ -1334,4 +1334,190 @@ fn publish_refuses_unsigned_or_tampered_files() {
         .failure()
         .stderr(predicate::str::contains("not a signed serum scorecard"));
     let _ = Path::new("unused");
+}
+
+// --- MCP server ------------------------------------------------------------------------
+
+/// Drive `serum mcp` over stdio: send every message, close stdin, collect the
+/// responses by id.
+fn mcp_session(
+    env: &Env,
+    messages: &[serde_json::Value],
+) -> std::collections::HashMap<i64, serde_json::Value> {
+    use std::io::Write;
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("serum"));
+    cmd.arg("mcp")
+        .env_clear()
+        .envs(
+            std::env::vars()
+                .filter(|(k, _)| ["PATH", "SYSTEMROOT", "TEMP", "TMP"].contains(&k.as_str())),
+        )
+        .env("HOME", env.dir.path())
+        .env("SERUM_CONFIG_DIR", env.path("serum-config"))
+        .env("OLLAMA_API_BASE", "http://127.0.0.1:9")
+        .current_dir(env.dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for m in messages {
+            writeln!(stdin, "{m}").unwrap();
+        }
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("only JSON-RPC on stdout"))
+        .map(|v| (v["id"].as_i64().unwrap_or(-1), v))
+        .collect()
+}
+
+#[test]
+fn mcp_server_lists_and_runs_tools() {
+    use serde_json::json;
+    let env = Env::new();
+    let weak = demo_answers(&env, false);
+    let r = mcp_session(
+        &env,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "plan", "arguments": {"battery": "legal", "models": ["openai/gpt-4o-mini", "ollama/llama3.2"], "judge": "anthropic/claude-sonnet-5-5"}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "assess", "arguments": {"battery": "demo", "responses": weak.display().to_string(), "offline": true, "min_aq": 50}}}),
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "plan", "arguments": {"battery": "legal", "models": ["google/gemini-pro"]}}}),
+            json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "nope", "arguments": {}}}),
+            json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}),
+        ],
+    );
+    assert_eq!(r[&1]["result"]["serverInfo"]["name"], "serum");
+    assert!(r[&1]["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("AQ"));
+    let names: Vec<&str> = r[&2]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for want in [
+        "doctor",
+        "plan",
+        "assess",
+        "compare",
+        "verify",
+        "show_battery",
+        "init_battery",
+    ] {
+        assert!(names.contains(&want), "{want} missing from {names:?}");
+    }
+
+    let plan = &r[&3]["result"];
+    assert_eq!(plan["isError"], false, "{plan}");
+    let sc = &plan["structuredContent"]["result"];
+    assert_eq!(sc["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(sc["candidates"][0]["destination"], "api.openai.com");
+    assert_eq!(sc["ready"], false);
+
+    // A finished run that misses the bar is a result (gate failed), not a tool error.
+    let gated = &r[&4]["result"];
+    assert_eq!(gated["isError"], false, "{gated}");
+    assert_eq!(gated["structuredContent"]["gate"]["passed"], false);
+    assert_eq!(gated["structuredContent"]["exit_code"], 2);
+    assert_eq!(gated["structuredContent"]["result"]["mode"], "replay");
+
+    let bad = &r[&5]["result"];
+    assert_eq!(bad["isError"], true);
+    assert!(bad["structuredContent"]["notes"][0]
+        .as_str()
+        .unwrap()
+        .contains("not a provider/model string"));
+
+    assert!(r[&6]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown tool"));
+    assert_eq!(r[&7]["result"], json!({}));
+}
+
+#[test]
+fn json_errors_go_to_stdout_too() {
+    let out = Env::new()
+        .serum()
+        .args(["assess", "astrology", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v = stdout_json(&out.stdout);
+    assert!(v["error"].as_str().unwrap().contains("no battery called"));
+}
+
+#[test]
+fn verify_json_reports_each_check() {
+    let env = Env::new();
+    env.serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "--sign",
+            "--out",
+            "card.json",
+        ])
+        .env("SERUM_SIGNING_KEY", "33".repeat(32))
+        .assert()
+        .success();
+    let ok = env
+        .serum()
+        .args([
+            "verify",
+            "card.json",
+            "--battery",
+            "demo",
+            "--pubkey",
+            "ffffffffffffffff",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(1));
+    let v = stdout_json(&ok.stdout);
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["signer_matches"], false);
+    assert_eq!(v["battery_matches"], true);
+    assert_eq!(v["aq"], 100.0);
+    assert_eq!(v["psyche"], "Demo — quick tour");
+
+    let raw = std::fs::read_to_string(env.path("card.json")).unwrap();
+    env.write("bad.json", &raw.replacen("\"aq\": 100.0", "\"aq\": 1.0", 1));
+    let bad = env
+        .serum()
+        .args(["verify", "bad.json", "--json"])
+        .output()
+        .unwrap();
+    let v = stdout_json(&bad.stdout);
+    assert_eq!(v["valid"], false);
+    assert!(v["aq"].is_null(), "unverified scores must not be reported");
+}
+
+#[test]
+fn guide_and_help_point_agents_at_json_and_mcp() {
+    let env = Env::new();
+    env.serum()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("serum guide"))
+        .stdout(predicate::str::contains("serum mcp"))
+        .stdout(predicate::str::contains("agentskillspro/serum@main"));
+    env.serum()
+        .arg("guide")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Exit codes"))
+        .stdout(predicate::str::contains("--dry-run --json"))
+        .stdout(predicate::str::contains("codex mcp add serum"));
 }

@@ -131,10 +131,40 @@ pub async fn check_all() -> Vec<Status> {
 /// Whether `model` can run live now: its key is set, or — for `ollama/` —
 /// the configured daemon answers.
 pub async fn is_ready(model: &str) -> bool {
-    if matches!(serum_llm::split_model(model), Some(("ollama", _))) {
-        return local_ollama().await.is_some();
+    if let Some(("ollama", name)) = serum_llm::split_model(model) {
+        return match local_ollama().await {
+            Some((_, installed)) => ollama_has(&installed, name),
+            None => false,
+        };
     }
     serum_llm::credentials_available(model)
+}
+
+/// Whether an Ollama daemon's model list contains `name` (`llama3.2` matches
+/// `llama3.2:latest`). Ollama Cloud (a key is set) serves models that aren't
+/// listed locally, so anything goes there.
+fn ollama_has(installed: &[String], name: &str) -> bool {
+    if std::env::var("OLLAMA_API_KEY").is_ok_and(|k| !k.is_empty()) {
+        return true;
+    }
+    installed
+        .iter()
+        .any(|m| m == name || m.strip_suffix(":latest") == Some(name))
+}
+
+/// Why an `ollama/` model can't run: no daemon, or the model isn't pulled.
+pub async fn ollama_hint(model: &str) -> Option<String> {
+    let ("ollama", name) = serum_llm::split_model(model)? else {
+        return None;
+    };
+    match local_ollama().await {
+        None => None,
+        Some((_, installed)) if !ollama_has(&installed, name) => Some(format!(
+            "Ollama is running but `{name}` isn't pulled — run `ollama pull {name}` (installed: {})",
+            if installed.is_empty() { "none".into() } else { installed.join(", ") }
+        )),
+        Some(_) => None,
+    }
 }
 
 /// The first ready provider's default model, in preference order.

@@ -29,6 +29,20 @@ First public release.
 - Default Anthropic model is `claude-sonnet-5-5`.
 - OpenAI and Azure OpenAI requests use `max_completion_tokens`; Azure uses the `api-key` header.
 
+### For AI agents
+- `serum guide`: a complete reference for agents and scripts (JSON shapes, exit codes, CI, MCP,
+  an AGENTS.md snippet); `serum --help` points to it.
+- `serum mcp`: an MCP stdio server exposing doctor, list_batteries, show_battery, plan, assess,
+  compare, verify, init_battery and report; each tool runs the CLI with `--json`.
+- `--dry-run --json` returns the plan as JSON; with `--json`, errors are JSON on stdout too.
+- `verify --json` reports `valid`, `signer_matches`, `battery_matches` and the scorecard's headline
+  fields separately (score fields only when the signature is valid).
+- `compare` adds `caveats` when the top two are within 5 AQ or fewer than 10 probes were scored.
+- Ollama models that aren't pulled are reported as not ready, with the installed list.
+- The `demo` battery is now three general probes any model can answer (v0.2.0).
+- GitHub Action `agentskillspro/serum` and `scripts/install.sh` install serum (release binary with
+  checksum, or a source build when no release exists); `skill/SKILL.md` for agent skill loaders.
+
 ### Hardening from the pre-release review
 - `--dry-run` for `assess` / `compare`: validates the battery and every model string (candidates
   and judge) and prints the plan, including which host receives what, without calling anything.

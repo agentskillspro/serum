@@ -114,7 +114,8 @@ the `SERUM_SIGNING_KEY` secret.
 |---|---|
 | **Cargo** | `cargo install serum-cli` (Rust 1.88+) |
 | **npm** | `npm i -g @agentskillspro/serum` (installs `serum`), or prefix each command with `npx @agentskillspro/serum` |
-| **Binaries** | Linux (static), macOS (Intel/Apple Silicon), Windows on [GitHub Releases](https://github.com/agentskillspro/serum/releases), with `SHA256SUMS` |
+| **Binaries** | Linux (static), macOS (Intel/Apple Silicon), Windows on [GitHub Releases](https://github.com/agentskillspro/serum/releases), with `SHA256SUMS`; or `curl -fsSL https://raw.githubusercontent.com/agentskillspro/serum/main/scripts/install.sh \| bash` |
+| **GitHub Actions** | `- uses: agentskillspro/serum@main` |
 
 Then run `serum doctor`. It lists which providers are ready and prints the next command to run.
 With no key set, `serum assess demo --offline` shows the whole flow with a mock model; mock
@@ -160,6 +161,7 @@ model as the judge, and one from a different family than the candidates where yo
 | `serum init` | Write a starter battery |
 | `serum keygen` / `serum verify` | Sign scorecards and check them offline |
 | `serum report <run.json>…` | Re-render saved runs as text, Markdown or JUnit, or gate on them |
+| `serum guide` / `serum mcp` | Reference for AI agents / serve the commands as MCP tools |
 | `serum score` | Compute AQ from two rates |
 
 Common flags: `--format text|json|markdown|junit`, `--out FILE`, `--min-aq N` (0–100) with
@@ -187,6 +189,29 @@ decompression, concept) and lists the weakest probes, so you can see *what* to f
 **Can it be gamed?** A score is most trustworthy when the battery is your own, the judge is from a
 different family than the candidates, and the run is signed. [How serum resists gaming](docs/gaming-resistance.md)
 covers each attack, what serum does about it, and the known gaps. What's next is in the [roadmap](ROADMAP.md).
+
+## Use it from an AI agent
+
+serum is built to be driven by coding agents (Claude Code, Codex, Cursor, …) as well as people:
+
+- **`serum guide`** prints a complete reference for agents: workflows, every JSON shape, exit codes
+  (0 ok · 1 error · 2 gate failed), CI setup and an `AGENTS.md` snippet. `serum --help` points to it.
+- **`--json` everywhere**, including `--dry-run --json` to validate a run and see where data goes
+  before spending anything; with `--json`, errors are JSON too.
+- **MCP server:** `serum mcp` exposes `doctor`, `plan`, `assess`, `compare`, `verify`, `show_battery`,
+  `init_battery`, `report` and `list_batteries` as tools:
+
+  ```bash
+  claude mcp add serum -- serum mcp
+  codex mcp add serum -- serum mcp
+  ```
+
+- **Skill:** [`skill/SKILL.md`](skill/SKILL.md) for agents that load skills.
+- **CI:** `uses: agentskillspro/serum@main` installs serum in GitHub Actions (or `scripts/install.sh`
+  anywhere).
+
+We test this with Codex: agents given only the `serum` binary complete model selection, battery
+writing, a CI gate and scorecard verification, through both the CLI and MCP.
 
 ## Optional: AgentSkillsPro account
 

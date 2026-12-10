@@ -442,6 +442,32 @@ pub fn ranked(mut list: Vec<Assessment>) -> Vec<Assessment> {
     list
 }
 
+/// Warnings about how much a ranking can be trusted: close scores and small
+/// batteries are within ordinary run-to-run variation.
+pub fn ranking_caveats(list: &[Assessment]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(first) = list.first() else {
+        return out;
+    };
+    let probes = first.probe_results.len().saturating_sub(first.errors);
+    if let Some(second) = list.get(1) {
+        let gap = first.aq - second.aq;
+        if gap < 5.0 {
+            out.push(format!(
+                "{} and {} are {gap:.1} AQ apart, which is within normal run-to-run variation; \
+                 repeat the comparison (or use a larger battery) before treating this as a winner.",
+                first.candidate, second.candidate
+            ));
+        }
+    }
+    if probes < 10 {
+        out.push(format!(
+            "Only {probes} probes were scored; use a domain battery (14 probes) or your own for decisions."
+        ));
+    }
+    out
+}
+
 /// Render a comparison of several candidates on the same battery.
 pub fn compare(
     list: &[Assessment],
@@ -457,6 +483,7 @@ pub fn compare(
             serde_json::to_string_pretty(&serde_json::json!({
                 "psyche": first.psyche,
                 "psyche_version": first.psyche_version,
+                "caveats": ranking_caveats(list),
                 "ranking": list,
             }))? + "\n"
         }
@@ -479,6 +506,16 @@ pub fn compare(
                     a.errors,
                     a.mode
                 );
+            }
+            let caveats = ranking_caveats(list);
+            if !caveats.is_empty() {
+                o.push('\n');
+                for c in caveats {
+                    let _ = writeln!(o, "> **Note:** {c}");
+                }
+            }
+            if let Some(j) = &first.judge {
+                let _ = writeln!(o, "\nJudge: `{j}`.");
             }
             o
         }
@@ -531,6 +568,13 @@ pub fn compare(
                     a.mode,
                     errs
                 );
+            }
+            let caveats = ranking_caveats(list);
+            if !caveats.is_empty() {
+                let _ = writeln!(o);
+                for c in caveats {
+                    let _ = writeln!(o, "  {} {c}", style.yellow("note:"));
+                }
             }
             if list.iter().any(|a| a.mode == RunMode::Mock) {
                 let _ = writeln!(o, "\n  {}", mock_banner(style));
@@ -600,6 +644,20 @@ mod tests {
         assert!(!text(&a, Style::forced(false)).contains("MOCK MODE"));
         a.mode = RunMode::Mock;
         assert!(text(&a, Style::forced(false)).contains("MOCK MODE"));
+    }
+
+    #[test]
+    fn close_or_small_rankings_carry_caveats() {
+        let mut a = sample();
+        a.aq = 62.8;
+        let mut b = sample();
+        b.aq = 59.6;
+        b.candidate = "other".into();
+        let c = ranking_caveats(&[a.clone(), b.clone()]);
+        assert!(c.iter().any(|m| m.contains("3.2 AQ apart")), "{c:?}");
+        assert!(c.iter().any(|m| m.contains("Only 2 probes")), "{c:?}");
+        b.aq = 20.0;
+        assert!(!ranking_caveats(&[a, b]).iter().any(|m| m.contains("apart")));
     }
 
     #[test]
