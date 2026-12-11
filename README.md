@@ -112,8 +112,12 @@ the `SERUM_SIGNING_KEY` secret.
 
 | | |
 |---|---|
-| **Cargo** | `cargo install serum-cli` (Rust 1.88+) |
+| **Homebrew** (macOS, Linux) | `brew install agentskillspro/tap/serum` |
+| **Cargo** | `cargo install serum-cli` (Rust 1.88+), or `cargo binstall serum-cli` for the prebuilt binary |
 | **npm** | `npm i -g @agentskillspro/serum` (installs `serum`), or prefix each command with `npx @agentskillspro/serum` |
+| **Python** | `pipx install serum-cli` or `uv tool install serum-cli`; one-off: `uvx --from serum-cli serum` |
+| **Scoop** (Windows) | `scoop bucket add agentskillspro https://github.com/agentskillspro/scoop-bucket` then `scoop install serum` |
+| **Docker** | `docker run --rm -v "$PWD:/work" ghcr.io/agentskillspro/serum assess demo --offline` |
 | **Binaries** | Linux (static), macOS (Intel/Apple Silicon), Windows on [GitHub Releases](https://github.com/agentskillspro/serum/releases), with `SHA256SUMS`; or `curl -fsSL https://raw.githubusercontent.com/agentskillspro/serum/main/scripts/install.sh \| bash` |
 | **GitHub Actions** | `- uses: agentskillspro/serum@main` |
 

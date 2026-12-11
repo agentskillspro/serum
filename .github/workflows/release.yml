@@ -2,19 +2,29 @@ name: Release
 
 # Push a tag `vX.Y.Z` (matching the workspace version in Cargo.toml) to:
 #   1. run the full CI suite,
-#   2. build static binaries for 5 platforms + SHA256SUMS and attach them to a DRAFT GitHub Release,
-#   3. publish the crates to crates.io (needs secret CARGO_REGISTRY_TOKEN),
-#   4. publish the npm wrapper + platform packages (needs secret NPM_TOKEN),
-#   5. publish the GitHub Release only once every registry publish succeeded.
-#   6. move the floating major tag (`v0`, `v1`, ...) that GitHub Action users pin
-#      (`uses: agentskillspro/serum@v0`) to this release.
-# Every step fails loudly, and re-running a failed release is safe: crates and
-# npm packages already published at this version are skipped.
+#   2. build static binaries for 5 platforms,
+#   3. build and check every package from those binaries: PyPI wheels, npm
+#      packages, the Docker image, the Homebrew formula and the Scoop manifest,
+#   4. attach the binaries + SHA256SUMS to a DRAFT GitHub Release,
+#   5. publish crates.io (secret CARGO_REGISTRY_TOKEN), npm (secret NPM_TOKEN),
+#      PyPI (trusted publishing, environment `pypi`) and ghcr.io (GITHUB_TOKEN),
+#   6. publish the GitHub Release only once every registry publish succeeded, and
+#      move the floating major tag (`v0`, ...) that GitHub Action users pin,
+#   7. update agentskillspro/homebrew-tap and agentskillspro/scoop-bucket
+#      (secret PACKAGE_MANAGERS_TOKEN, a fine-grained token for those two repos).
+#
+# Dry run: Actions -> Release -> Run workflow runs steps 1-3 for the Cargo.toml
+# version and publishes nothing.
+#
+# Prerelease tags (`v1.2.0-rc.1`) stop after the GitHub Release. Every step fails
+# loudly, and re-running a failed release is safe: versions already on a
+# registry are skipped, and the tap/bucket are only committed when they change.
 
 on:
   push:
     # Full versions only: moving the floating `v0` tag must not start a release.
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,17 +42,34 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      # `true` for a tag push; a manual run is a dry run.
+      publish: ${{ steps.v.outputs.publish }}
+      # Publish to the package registries: a tag push of a stable version.
+      registries: ${{ steps.v.outputs.registries }}
     steps:
       - uses: actions/checkout@v4
       - id: v
         run: |
-          tag="${GITHUB_REF#refs/tags/v}"
           cargo_version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-          if [ "$tag" != "$cargo_version" ]; then
-            echo "::error::tag v$tag does not match Cargo.toml version $cargo_version"; exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            if [ "$tag" != "$cargo_version" ]; then
+              echo "::error::tag v$tag does not match Cargo.toml version $cargo_version"; exit 1
+            fi
+            publish=true
+          else
+            echo "::notice::dry run of v$cargo_version: packages are built and checked, nothing is published"
+            publish=false
           fi
-          echo "version=$tag" >> "$GITHUB_OUTPUT"
-          case "$tag" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT";; *) echo "prerelease=false" >> "$GITHUB_OUTPUT";; esac
+          case "$cargo_version" in *-*) prerelease=true;; *) prerelease=false;; esac
+          registries=false
+          if [ "$publish" = true ] && [ "$prerelease" = false ]; then registries=true; fi
+          {
+            echo "version=$cargo_version"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+            echo "registries=$registries"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.name }}
@@ -97,15 +124,73 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  packages:
+    name: Build and check packages
+    needs: [build, version]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: serum-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum -- ./* | sed "s|  ./|  |" > SHA256SUMS && cat SHA256SUMS
+      - name: Homebrew formula and Scoop manifest
+        run: |
+          python3 scripts/packaging/render.py "$VERSION" dist/SHA256SUMS manifests
+          ruby -c manifests/Formula/serum.rb
+          python3 -m json.tool manifests/bucket/serum.json > /dev/null
+      - name: PyPI wheels
+        run: |
+          python3 scripts/packaging/wheels.py "$VERSION" dist wheels
+          pipx run twine check --strict wheels/*
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --no-index wheels/*manylinux*x86_64*.whl
+          /tmp/venv/bin/serum --version
+          /tmp/venv/bin/serum assess demo --offline
+      - name: npm packages
+        run: |
+          node scripts/npm-assemble.mjs "$VERSION" dist build/npm
+          for dir in build/npm/*/; do (cd "$dir" && npm pack --dry-run); done
+      - name: Docker image (linux/amd64 smoke test)
+        run: |
+          mkdir -p ctx/amd64
+          tar -xzf dist/serum-linux-x86_64.tar.gz -C ctx/amd64
+          docker build -f packaging/docker/Dockerfile -t serum:smoke ctx
+          docker run --rm serum:smoke --version
+          docker run --rm serum:smoke assess demo --offline
+          docker run --rm serum:smoke assess demo --offline --cmd cat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-wheels
+          path: wheels/*.whl
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-manifests
+          path: manifests/
+          retention-days: 3
+          if-no-files-found: error
+
   github-release:
     name: GitHub Release
-    needs: [build, version]
+    needs: [packages, version]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: serum-*
           path: dist
           merge-multiple: true
       - name: Checksums
@@ -123,7 +208,7 @@ jobs:
   crates-io:
     name: Publish crates.io
     needs: [github-release, version]
-    if: needs.version.outputs.prerelease != 'true'
+    if: needs.version.outputs.registries == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -137,7 +222,7 @@ jobs:
   npm:
     name: Publish npm
     needs: [github-release, version]
-    if: needs.version.outputs.prerelease != 'true'
+    if: needs.version.outputs.registries == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -150,6 +235,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
       - uses: actions/download-artifact@v4
         with:
+          pattern: serum-*
           path: dist
           merge-multiple: true
       - name: Assemble packages
@@ -172,11 +258,80 @@ jobs:
           for dir in build/npm/serum-*; do publish "$dir"; done
           publish build/npm/serum
 
+  pypi:
+    name: Publish PyPI
+    needs: [github-release, version]
+    if: needs.version.outputs.registries == 'true'
+    runs-on: ubuntu-latest
+    # Trusted publishing: PyPI trusts this workflow + environment, no token.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/serum-cli/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg-wheels
+          path: wheels
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels/
+          skip-existing: true
+
+  docker:
+    name: Publish ghcr.io image
+    needs: [github-release, version]
+    if: needs.version.outputs.registries == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: serum-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Build context (the release's static binaries)
+        run: |
+          mkdir -p ctx/amd64 ctx/arm64
+          tar -xzf dist/serum-linux-x86_64.tar.gz -C ctx/amd64
+          tar -xzf dist/serum-linux-arm64.tar.gz -C ctx/arm64
+      - id: tags
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          minor=${VERSION%.*}
+          major=${VERSION%%.*}
+          echo "tags=$image:$VERSION,$image:$minor,$image:$major,$image:latest" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The Dockerfile only COPYs a prebuilt binary, so arm64 needs no emulation.
+      - uses: docker/build-push-action@v6
+        with:
+          context: ctx
+          file: packaging/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=serum: find the right LLM for your domain and gate CI on behavior regressions
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+
   publish-release:
     name: Publish GitHub Release
-    needs: [github-release, crates-io, npm, version]
+    needs: [github-release, crates-io, npm, pypi, docker, version]
     # Prereleases skip the registries; publish the release as long as nothing failed.
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ needs.version.outputs.publish == 'true' && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -194,3 +349,44 @@ jobs:
           git push -f origin "refs/tags/$major"
         env:
           VERSION: ${{ needs.version.outputs.version }}
+
+  package-managers:
+    name: Update Homebrew tap and Scoop bucket
+    needs: [publish-release, version]
+    if: ${{ needs.version.outputs.registries == 'true' && !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg-manifests
+          path: manifests
+      - name: Commit the new formula and manifest
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          # Fine-grained token: owner agentskillspro, repositories homebrew-tap
+          # and scoop-bucket only, Contents read & write.
+          TOKEN: ${{ secrets.PACKAGE_MANAGERS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOKEN" ]; then echo "::error::secret PACKAGE_MANAGERS_TOKEN is not set"; exit 1; fi
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          update() { # <owner/repo> <file>
+            local repo=$1 file=$2 dir
+            dir=$(mktemp -d)
+            git -c http.extraheader="$auth" clone -q --depth 1 "https://github.com/$repo.git" "$dir"
+            mkdir -p "$dir/$(dirname "$file")"
+            cp "manifests/$file" "$dir/$file"
+            git -C "$dir" add "$file"
+            if git -C "$dir" diff --cached --quiet; then
+              echo "$repo already has serum $VERSION"
+              return
+            fi
+            git -C "$dir" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "serum $VERSION"
+            git -C "$dir" -c http.extraheader="$auth" push -q origin HEAD
+            echo "$repo updated to serum $VERSION"
+          }
+          update agentskillspro/homebrew-tap Formula/serum.rb
+          update agentskillspro/scoop-bucket bucket/serum.json

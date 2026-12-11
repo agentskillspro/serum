@@ -16,6 +16,7 @@ First public release.
 - `serum init` starter batteries; `serum batteries list|show|pull` with the public battery registry.
 - Output formats: text, JSON, Markdown, JUnit; `--out`; `--min-aq` CI gate (exit code 2).
 - Signed scorecards: `serum keygen`, `assess --sign`, `serum verify` (Ed25519 over RFC 8785 canonical JSON, bound to the battery's sha256). New crate `serum-sign`.
+- Install with Homebrew (`agentskillspro/tap`), Cargo (`cargo install` or `cargo binstall`), npm, PyPI (`serum-cli`, via pipx/uv), Scoop, Docker (`ghcr.io/agentskillspro/serum`), the GitHub Action, or release binaries. Every channel ships the same release binary, except `cargo install`, which compiles from source.
 - Optional AgentSkillsPro commands: `login`, `logout`, `whoami`, `publish`, `scorecards` (list or fetch what your workspace published, re-verified locally), `leaderboard` (cargo feature `cloud`, on by default).
 - Per-family breakdown and weakest probes in every scorecard; `mode` (`live` / `replay` / `mock`) recorded on every scorecard.
 - HTTP timeouts and retries with backoff (429/5xx/timeouts, honouring `Retry-After`) for every provider.

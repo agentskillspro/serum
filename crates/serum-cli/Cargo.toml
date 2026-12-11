@@ -14,6 +14,28 @@ categories = ["command-line-utilities", "development-tools::testing"]
 readme = "../../README.md"
 include = ["src/**/*", "batteries/*.json", "tests/**/*", "LICENSE"]
 
+# `cargo binstall serum-cli` downloads the GitHub Release binary instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-linux-x86_64.tar.gz"
+[package.metadata.binstall.overrides.x86_64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-linux-x86_64.tar.gz"
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-linux-arm64.tar.gz"
+[package.metadata.binstall.overrides.aarch64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-linux-arm64.tar.gz"
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-darwin-x86_64.tar.gz"
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-darwin-arm64.tar.gz"
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/serum-windows-x86_64.zip"
+pkg-fmt = "zip"
+
 [[bin]]
 name = "serum"
 path = "src/main.rs"
