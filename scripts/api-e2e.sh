@@ -2,8 +2,9 @@
 # End-to-end test of the optional account commands against a LOCAL
 # AgentSkillsPro API (agentskillspro/api-agentskillspro-com) running in dev mode, so magic
 # sign-in links are printed to its log. Exercises the real device-code login,
-# whoami, publish (live accepted, mock refused, tampered refused), the public
-# leaderboard and logout. Never point this at production.
+# whoami, publish (live accepted, mock refused, tampered refused), reading the
+# workspace's scorecards back (list, fetch, re-verify), the public leaderboard
+# and logout. Never point this at production.
 #
 #   ASP_API_URL=http://127.0.0.1:47911 API_LOG=/tmp/api.log \
 #   LIVE_SCORECARD=path/to/run.signed.json PG_CONTAINER=my-pg bash scripts/api-e2e.sh
@@ -43,8 +44,12 @@ $S whoami
 step "publish a real signed live scorecard (from the --cmd run)"
 cp "${LIVE_SCORECARD:?set LIVE_SCORECARD to a signed live/replay scorecard}" live.signed.json
 $S publish live.signed.json
-step "publish the same file again (idempotent)"
-$S publish live.signed.json
+ID=$($S publish live.signed.json | sed -n 's/^id \(ssc_[A-Za-z0-9_-]*\).*/\1/p')
+[ -n "$ID" ] || { echo "UNEXPECTED: publish printed no id"; exit 1; }
+step "publish the same file again (idempotent, same id)"
+AGAIN=$($S publish live.signed.json | sed -n 's/^id \(ssc_[A-Za-z0-9_-]*\).*/\1/p')
+[ "$AGAIN" = "$ID" ] || { echo "UNEXPECTED: re-publish gave $AGAIN, not $ID"; exit 1; }
+echo "same id $ID"
 
 step "publish a mock-mode scorecard -> API must refuse (422)"
 $S keygen >/dev/null
@@ -54,6 +59,14 @@ $S publish mock.signed.json && { echo "UNEXPECTED: mock accepted"; exit 1; } || 
 step "publish a tampered scorecard -> CLI refuses locally before upload"
 sed 's/"aq": [0-9.]*/"aq": 99.0/' live.signed.json > tampered.json
 $S publish tampered.json && { echo "UNEXPECTED: tampered accepted"; exit 1; } || echo "(refused as expected)"
+
+step "read the workspace's scorecards back"
+$S scorecards
+[ "$($S scorecards --json | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["scorecards"]))')" = 1 ] \
+  || { echo "UNEXPECTED: expected exactly one stored scorecard (mock and tampered refused)"; exit 1; }
+$S scorecards "$ID" --out fetched.signed.json
+$S verify fetched.signed.json
+$S scorecards ssc_not_a_real_id && { echo "UNEXPECTED: unknown id found"; exit 1; } || echo "(unknown id refused as expected)"
 
 step "leaderboard (public; no token)"
 ASP_CONFIG_DIR=$W/nobody $S leaderboard customer-support
@@ -71,4 +84,5 @@ ASP_CONFIG_DIR=$W/bad $S login --with-key aspk_not_a_real_key && { echo "UNEXPEC
 step "logout"
 $S logout
 $S publish live.signed.json && { echo "UNEXPECTED: publish after logout"; exit 1; } || echo "(refused as expected)"
+$S scorecards && { echo "UNEXPECTED: scorecards after logout"; exit 1; } || echo "(refused as expected)"
 echo; echo "E2E OK"

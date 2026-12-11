@@ -1,5 +1,5 @@
 //! Optional AgentSkillsPro account commands: `login`, `logout`, `whoami`,
-//! `publish`, `leaderboard`.
+//! `publish`, `scorecards`, `leaderboard`.
 //!
 //! Nothing here runs unless one of those commands is invoked; every other
 //! serum command works without an account. Credentials live in the shared
@@ -97,6 +97,13 @@ async fn decode(resp: reqwest::Response, what: &str) -> Result<Value> {
         bail!("{what}: not signed in or the key was revoked — run `serum login`");
     }
     if !status.is_success() {
+        // The API answers errors as `{"error": "..."}`; show just the message.
+        if let Some(msg) = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+        {
+            bail!("{what}: {msg} (HTTP {status})");
+        }
         let mut end = body.len().min(300);
         while !body.is_char_boundary(end) {
             end -= 1;
@@ -263,11 +270,117 @@ pub async fn publish(file: &std::path::Path) -> Result<()> {
         card["candidate"].as_str().unwrap_or("?"),
         card["aq"].as_f64().unwrap_or(0.0)
     );
-    if let Some(url) = v["url"].as_str() {
-        println!("{url}");
-    } else if let Some(id) = v["id"].as_str() {
-        println!("id {id}");
+    if let Some(id) = v["id"].as_str() {
+        println!("id {id} · `serum scorecards {id}` shows it");
     }
+    Ok(())
+}
+
+/// Shorten `s` to `max` characters for a table cell.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// `serum scorecards [<id>] [--out FILE] [--json]`: the scorecards your
+/// workspace published, or one of them. Fetching one re-verifies its signature
+/// locally and, with `--out`, saves the envelope for `serum verify`.
+pub async fn scorecards(id: Option<&str>, out: Option<&std::path::Path>, json: bool) -> Result<()> {
+    let tok = require_token()?;
+    let Some(id) = id else {
+        if out.is_some() {
+            bail!("--out needs a scorecard id: `serum scorecards <id> --out FILE`");
+        }
+        let resp = http()?
+            .get(format!("{}/v1/serum/scorecards", api_url()))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .context("contacting the AgentSkillsPro API")?;
+        let v = decode(resp, "scorecards").await?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            return Ok(());
+        }
+        let items = v["scorecards"].as_array().cloned().unwrap_or_default();
+        if items.is_empty() {
+            println!("No published scorecards yet. Sign a run (`serum assess <battery> -m <model> --sign --out run.json`), then `serum publish run.json`.");
+            return Ok(());
+        }
+        println!(
+            "{:<28} {:<20} {:<28} {:<34} {:>5}  MODE",
+            "ID", "PUBLISHED", "BATTERY", "CANDIDATE", "AQ"
+        );
+        for c in &items {
+            println!(
+                "{:<28} {:<20} {:<28} {:<34} {:>5}  {}",
+                c["id"].as_str().unwrap_or("?"),
+                c["created_at"].as_str().unwrap_or("?"),
+                clip(c["psyche"].as_str().unwrap_or("?"), 28),
+                clip(c["candidate"].as_str().unwrap_or("?"), 34),
+                c["aq"]
+                    .as_f64()
+                    .map(|a| format!("{a:.1}"))
+                    .unwrap_or_else(|| "?".into()),
+                c["mode"].as_str().unwrap_or("?"),
+            );
+        }
+        return Ok(());
+    };
+
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        bail!("`{id}` is not a scorecard id (they look like ssc_…; `serum scorecards` lists them)");
+    }
+    let resp = http()?
+        .get(format!("{}/v1/serum/scorecards/{id}", api_url()))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .context("contacting the AgentSkillsPro API")?;
+    let v = decode(resp, "scorecard").await?;
+    let envelope: serum_sign::SignedEnvelope = serde_json::from_value(v["envelope"].clone())
+        .context("the API returned this scorecard without a signed envelope")?;
+    let verified = envelope.verify();
+    if let Some(path) = out {
+        std::fs::write(path, serde_json::to_string_pretty(&v["envelope"])? + "\n")
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+    } else {
+        let s = |k: &str| v[k].as_str().unwrap_or("?").to_string();
+        println!("id         {}", s("id"));
+        println!("battery    {} {}", s("psyche"), s("psyche_version"));
+        println!("candidate  {} ({})", s("candidate"), s("mode"));
+        println!(
+            "AQ         {} {}",
+            v["aq"]
+                .as_f64()
+                .map(|a| format!("{a:.1}"))
+                .unwrap_or_else(|| "?".into()),
+            s("level")
+        );
+        println!("published  {}", s("created_at"));
+        match &verified {
+            Ok(()) => println!("signature  valid (key {})", envelope.signature.key_id),
+            Err(e) => println!("signature  INVALID: {e}"),
+        }
+        if let Some(path) = out {
+            println!(
+                "\nSaved the signed scorecard to {0}. Check it any time with `serum verify {0}`.",
+                path.display()
+            );
+        }
+    }
+    verified.context("the stored scorecard no longer verifies")?;
     Ok(())
 }
 
@@ -288,7 +401,7 @@ pub async fn leaderboard(vertical: &str, json: bool) -> Result<()> {
     }
     let items = v["itemListElement"].as_array().cloned().unwrap_or_default();
     if items.is_empty() {
-        println!("No published scorecards for `{vertical}` yet.");
+        println!("No leaderboard entries for `{vertical}` yet.");
         return Ok(());
     }
     println!("Leaderboard · {vertical}");

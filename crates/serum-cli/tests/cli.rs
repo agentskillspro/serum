@@ -1065,7 +1065,7 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
         .and(path("/v1/serum/scorecards"))
         .and(header("authorization", "Bearer aspk_test"))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-            "id": "sc_1", "url": "https://example.test/sc_1"
+            "id": "ssc_1", "href": "/v1/serum/scorecards/ssc_1"
         })))
         .expect(1)
         .mount(&server)
@@ -1117,7 +1117,7 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
         run(&["publish", "card.json"])
             .assert()
             .success()
-            .stdout(predicate::str::contains("https://example.test/sc_1"));
+            .stdout(predicate::str::contains("serum scorecards ssc_1"));
 
         run(&["leaderboard", "legal"])
             .assert()
@@ -1132,6 +1132,140 @@ async fn login_publish_leaderboard_logout_against_mock_api() {
             .failure()
             .stderr(predicate::str::contains("serum login"));
     });
+}
+
+/// `serum scorecards` lists what the workspace published; `serum scorecards
+/// <id> --out f` fetches one, re-verifies it locally and saves it so `serum
+/// verify f` passes. A copy that no longer verifies fails loudly, and API
+/// errors show the API's message.
+#[cfg(feature = "cloud")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scorecards_list_fetch_and_verify_against_mock_api() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let env = Env::new();
+    env.serum()
+        .args([
+            "assess",
+            "demo",
+            "--offline",
+            "--sign",
+            "--out",
+            "card.json",
+        ])
+        .env("SERUM_SIGNING_KEY", "33".repeat(32))
+        .assert()
+        .success();
+    let envelope: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(env.path("card.json")).unwrap()).unwrap();
+    let mut tampered = envelope.clone();
+    tampered["payload"]["scorecard"]["aq"] = serde_json::json!(99.0);
+    let summary = |id: &str| {
+        serde_json::json!({
+            "id": id, "key_id": "abc", "psyche": "Demo — quick tour", "psyche_version": "0.2.0",
+            "battery_sha256": "", "vertical": null, "candidate": "ollama/granite4:1b-h",
+            "mode": "live", "aq": 66.25, "level": "MODERATE", "created_at": "2026-12-11T09:00:00Z",
+            "href": format!("/v1/serum/scorecards/{id}")
+        })
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/serum/scorecards"))
+        .and(header("authorization", "Bearer aspk_test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "scorecards": [summary("ssc_good")] })),
+        )
+        .mount(&server)
+        .await;
+    let mut good = summary("ssc_good");
+    good["envelope"] = envelope.clone();
+    Mock::given(method("GET"))
+        .and(path("/v1/serum/scorecards/ssc_good"))
+        .and(header("authorization", "Bearer aspk_test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(good))
+        .mount(&server)
+        .await;
+    let mut bad = summary("ssc_bad");
+    bad["envelope"] = tampered;
+    Mock::given(method("GET"))
+        .and(path("/v1/serum/scorecards/ssc_bad"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(bad))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/serum/scorecards/ssc_missing"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(
+            serde_json::json!({ "error": "no scorecard `ssc_missing` in this workspace" }),
+        ))
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let e = &env;
+    tokio::task::block_in_place(|| {
+        let run = |args: &[&str]| {
+            let mut c = e.serum();
+            c.args(args)
+                .env("ASP_API_URL", &uri)
+                .env("ASP_API_KEY", "aspk_test");
+            c
+        };
+        run(&["scorecards"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("ssc_good"))
+            .stdout(predicate::str::contains("ollama/granite4:1b-h"))
+            .stdout(predicate::str::contains("66.2"));
+
+        run(&["scorecards", "ssc_good", "--out", "fetched.json"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("signature  valid"))
+            .stdout(predicate::str::contains("serum verify fetched.json"));
+        let fetched: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(e.path("fetched.json")).unwrap())
+                .unwrap();
+        assert_eq!(fetched, envelope);
+        e.serum()
+            .args(["verify", "fetched.json"])
+            .assert()
+            .success();
+
+        let out = run(&["scorecards", "ssc_good", "--json"]).output().unwrap();
+        assert!(out.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["id"], "ssc_good");
+        assert_eq!(v["envelope"], envelope);
+
+        run(&["scorecards", "ssc_bad"])
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("INVALID"))
+            .stderr(predicate::str::contains("no longer verifies"));
+
+        run(&["scorecards", "ssc_missing"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "no scorecard `ssc_missing` in this workspace",
+            ));
+
+        run(&["scorecards", "../etc"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("not a scorecard id"));
+    });
+
+    // Signed out, it says how to sign in before touching the network.
+    env.serum()
+        .args(["scorecards"])
+        .env("ASP_API_URL", "http://127.0.0.1:9")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("serum login"));
 }
 
 /// The interactive device-code login: start, a pending poll (428), then the

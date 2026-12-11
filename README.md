@@ -218,7 +218,8 @@ verification, through both the CLI and MCP, and pass every automated check.
 
 Serum never needs an account. If you use [AgentSkillsPro](https://www.agentskillspro.com),
 `serum login` (or `ASP_API_KEY` in CI) lets you `serum publish` signed scorecards to your
-workspace, and `serum leaderboard <vertical>` shows public results. These are the only commands
+workspace, `serum scorecards` lists them (`serum scorecards <id> --out run.json` fetches one you
+can `serum verify`), and `serum leaderboard <vertical>` shows public results. These are the only commands
 that talk to AgentSkillsPro, and you can build without them: `cargo install serum-cli --no-default-features`.
 
 ## Use it as a library

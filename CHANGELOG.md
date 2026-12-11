@@ -16,7 +16,7 @@ First public release.
 - `serum init` starter batteries; `serum batteries list|show|pull` with the public battery registry.
 - Output formats: text, JSON, Markdown, JUnit; `--out`; `--min-aq` CI gate (exit code 2).
 - Signed scorecards: `serum keygen`, `assess --sign`, `serum verify` (Ed25519 over RFC 8785 canonical JSON, bound to the battery's sha256). New crate `serum-sign`.
-- Optional AgentSkillsPro commands: `login`, `logout`, `whoami`, `publish`, `leaderboard` (cargo feature `cloud`, on by default).
+- Optional AgentSkillsPro commands: `login`, `logout`, `whoami`, `publish`, `scorecards` (list or fetch what your workspace published, re-verified locally), `leaderboard` (cargo feature `cloud`, on by default).
 - Per-family breakdown and weakest probes in every scorecard; `mode` (`live` / `replay` / `mock`) recorded on every scorecard.
 - HTTP timeouts and retries with backoff (429/5xx/timeouts, honouring `Retry-After`) for every provider.
 - Bounded probe concurrency (`-j`); failing probes are recorded and excluded instead of aborting the run (`--fail-on-error` to make them fatal).

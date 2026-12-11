@@ -221,6 +221,17 @@ enum Commands {
         /// The signed scorecard JSON (from `serum assess --sign`).
         file: PathBuf,
     },
+    /// List the scorecards your workspace published, or fetch one by id.
+    #[cfg(feature = "cloud")]
+    Scorecards {
+        /// A scorecard id (`ssc_…`) to fetch; omit to list.
+        id: Option<String>,
+        /// Save the fetched signed scorecard here (check it with `serum verify`).
+        #[arg(long, value_name = "FILE", requires = "id")]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the public leaderboard for a vertical.
     #[cfg(feature = "cloud")]
     Leaderboard {
@@ -407,6 +418,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Whoami { json } => cloud::whoami(json).await.map(|_| ExitCode::SUCCESS),
         #[cfg(feature = "cloud")]
         Commands::Publish { file } => cloud::publish(&file).await.map(|_| ExitCode::SUCCESS),
+        #[cfg(feature = "cloud")]
+        Commands::Scorecards { id, out, json } => {
+            cloud::scorecards(id.as_deref(), out.as_deref(), json)
+                .await
+                .map(|_| ExitCode::SUCCESS)
+        }
         #[cfg(feature = "cloud")]
         Commands::Leaderboard { vertical, json } => cloud::leaderboard(&vertical, json)
             .await
