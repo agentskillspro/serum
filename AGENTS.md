@@ -35,6 +35,8 @@ python3 scripts/check-readme-images.py --remote                          # READM
   entries in `src/registry.rs`, wire tests in `tests/http.rs`.
 - `crates/serum-examiner` (LLM judge), `crates/serum-engine` (runs batteries),
   `crates/serum-sign` (signed scorecards), `crates/serum-wasm` (playground).
+- `crates/serum-agents`, `crates/serum-skills`: unpublished groundwork for the
+  "Later" roadmap items (agent-harness adapters, skill-aware assessment).
 - `scripts/`: install, packaging, release helpers, and `agent-eval/`
   (maintainer evaluation with real agents; not part of CI).
 
