@@ -110,6 +110,13 @@ the `SERUM_SIGNING_KEY` secret.
 
 ## Install
 
+> **Not published yet.** 0.1.0 has not been tagged, so the Cargo, npm, PyPI,
+> Scoop, Docker, binary and install-script options below will work once it is
+> released ([#4](https://github.com/agentskillspro/serum/issues/4)). Until then,
+> use `brew install agentskillspro/tap/serum` or
+> `cargo install --locked --git https://github.com/agentskillspro/serum serum-cli`;
+> both build from source.
+
 | | |
 |---|---|
 | **Homebrew** (macOS, Linux) | `brew install agentskillspro/tap/serum` |
