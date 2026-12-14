@@ -365,7 +365,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           # Fine-grained token: owner agentskillspro, repositories homebrew-tap
           # and scoop-bucket only, Contents read & write.
-          TOKEN: ${{ secrets.PACKAGE_MANAGERS_TOKEN }}
+          TOKEN: ${{ (secrets.PACKAGE_REPOS_TOKEN || secrets.PACKAGE_MANAGERS_TOKEN) }}
         run: |
           set -euo pipefail
           if [ -z "$TOKEN" ]; then echo "::error::secret PACKAGE_MANAGERS_TOKEN is not set"; exit 1; fi
