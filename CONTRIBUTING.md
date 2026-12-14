@@ -47,3 +47,16 @@ Add one `ProviderSpec` entry to `crates/serum-llm/src/registry.rs` and a wire te
    (`img.shields.io/crates/v/serum-cli`, `img.shields.io/npm/v/@agentskillspro/serum`);
    `scripts/check-readme-images.py --remote` fails on badges that render "not found".
 5. Bump the serum revision the website builds against (see that repo's README).
+
+## Finding something to work on
+
+Open work is on the [AgentSkillsPro roadmap board](https://github.com/orgs/agentskillspro/projects/1).
+Issues labelled `good first issue` are small and self-contained, `help wanted`
+marks work maintainers would welcome, and `agent-ready` issues name the files
+involved and say when the work is done. Comment on an issue before you start so
+nobody duplicates it.
+
+New to the project? See the [call for contributors](https://github.com/agentskillspro/.github/discussions/3)
+and the [Open Source Mentorship Programme](https://github.com/agentskillspro/.github/discussions/2).
+Every PR gets a maintainer review, and contributors are credited in the release
+notes.
