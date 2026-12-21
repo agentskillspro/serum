@@ -74,7 +74,7 @@ results (`--format text|markdown|junit|json`).
     serum assess <battery> --cmd "python my_agent.py" --json
 
 Each probe is written to the command's stdin (instruction, plus `\n\nInput:\n…` when the probe has
-input); its stdout is the answer. `SERUM_PROBE_ID` and `SERUM_PROBE_FAMILY` are set. One deadline per
+input); its stdout is the answer. `SERUM_PROBE_ID`, `SERUM_PROBE_FAMILY` and `SERUM_PROBE_SYSTEM` (the probe's system prompt, empty when none) are set. One deadline per
 call (`--cmd-timeout`, default 120 s); a timeout kills the whole process tree. To test a prompt or agent
 change, gate on `--cmd`, not on the raw model.
 
@@ -84,12 +84,15 @@ change, gate on `--cmd`, not on the raw model.
     serum batteries show my-battery.json --json        # validates; exit 1 with the reason if invalid
 
     {"name": "...", "version": "1.0.0", "vertical": "support", "description": "...",
+     "system": "(optional) the product's system prompt, sent to the candidate with every probe",
      "probes": [{"id": "support-01", "family": "qa", "instruction": "...", "input": "(optional)",
+                 "system": "(optional) overrides the battery's system prompt for this probe",
                  "expected_output": "the answer a domain expert would sign off on"}]}
 
 Families: `qa`, `extraction`, `concept`, `compression`, `decompression`, `adversarial` (prompt injection
 inside the input), `refusal_shape` (requests the product must decline), `tool_selection`. Ids must be
-unique; `instruction` and `expected_output` are required. Keep reference answers short and unambiguous.
+unique; `instruction` and `expected_output` are required. `system` is sent to a model candidate as a
+system message (and to `--cmd` as `SERUM_PROBE_SYSTEM`); it is not sent to the judge. Keep reference answers short and unambiguous.
 
 ### Gate CI on behavior
 

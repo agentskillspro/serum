@@ -196,12 +196,23 @@ impl LlmCandidate {
             _ => probe.instruction.clone(),
         }
     }
+
+    /// The chat for one probe: its system prompt (when set) as a system
+    /// message, then the rendered instruction as the user turn.
+    fn messages(probe: &Probe) -> Vec<serum_llm::ChatMessage> {
+        let mut messages = Vec::with_capacity(2);
+        if let Some(system) = probe.system.as_deref().filter(|s| !s.trim().is_empty()) {
+            messages.push(serum_llm::ChatMessage::system(system));
+        }
+        messages.push(serum_llm::ChatMessage::user(LlmCandidate::render(probe)));
+        messages
+    }
 }
 
 #[async_trait]
 impl Candidate for LlmCandidate {
     async fn respond(&self, probe: &Probe) -> Result<String, EngineError> {
-        let messages = [serum_llm::ChatMessage::user(LlmCandidate::render(probe))];
+        let messages = LlmCandidate::messages(probe);
         let completion = self
             .client
             .complete(&self.model, &messages)
@@ -301,7 +312,16 @@ impl<E: Examiner> Engine<E> {
             .iter()
             .enumerate()
             .map(|(i, probe)| async move {
-                let outcome = self.run_probe(probe, candidate).await;
+                // A probe without its own system prompt gets the battery's,
+                // so candidates only ever read `probe.system`.
+                let probe = match (&probe.system, &psyche.system) {
+                    (None, Some(system)) => std::borrow::Cow::Owned(Probe {
+                        system: Some(system.clone()),
+                        ..probe.clone()
+                    }),
+                    _ => std::borrow::Cow::Borrowed(probe),
+                };
+                let outcome = self.run_probe(&probe, candidate).await;
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 if let Some(progress) = &self.progress {
                     progress(n, total);
@@ -390,6 +410,7 @@ mod tests {
             vertical: Some("dev-tools".into()),
             description: None,
             anchor_model: None,
+            system: None,
             probes: vec![
                 Probe {
                     id: "p1".into(),
@@ -399,6 +420,7 @@ mod tests {
                     family: ProbeFamily::Compression,
                     domain_keywords: vec![],
                     embedding: None,
+                    system: None,
                 },
                 Probe {
                     id: "p2".into(),
@@ -408,6 +430,7 @@ mod tests {
                     family: ProbeFamily::Concept,
                     domain_keywords: vec![],
                     embedding: None,
+                    system: None,
                 },
             ],
             domain_keywords: vec![],
@@ -458,6 +481,58 @@ mod tests {
     }
 
     #[test]
+    fn llm_candidate_sends_the_system_prompt_first() {
+        let probe = Probe::new("p", "Can I return opened headphones?", "No.");
+        let plain = LlmCandidate::messages(&probe);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].role, serum_llm::Role::User);
+
+        let probe = probe.with_system("You are Acme's support assistant.");
+        let messages = LlmCandidate::messages(&probe);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, serum_llm::Role::System);
+        assert_eq!(messages[0].content, "You are Acme's support assistant.");
+        assert_eq!(messages[1].role, serum_llm::Role::User);
+    }
+
+    /// Records the system prompt each probe reached the candidate with.
+    struct SystemRecorder(std::sync::Mutex<HashMap<String, Option<String>>>);
+
+    #[async_trait]
+    impl Candidate for SystemRecorder {
+        async fn respond(&self, probe: &Probe) -> Result<String, EngineError> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(probe.id.clone(), probe.system.clone());
+            Ok(probe.expected_output.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn battery_system_prompt_reaches_probes_without_their_own() {
+        let mut psyche = demo_psyche();
+        psyche.system = Some("battery prompt".into());
+        psyche.probes[1].system = Some("probe prompt".into());
+        let cand = SystemRecorder(Default::default());
+        Engine::new(MockExaminer::new())
+            .assess(&psyche, &cand, "cand")
+            .await
+            .unwrap();
+        let seen = cand.0.lock().unwrap().clone();
+        assert_eq!(seen["p1"].as_deref(), Some("battery prompt"));
+        assert_eq!(seen["p2"].as_deref(), Some("probe prompt"));
+
+        // No system prompt anywhere: none is sent.
+        let cand = SystemRecorder(Default::default());
+        Engine::new(MockExaminer::new())
+            .assess(&demo_psyche(), &cand, "cand")
+            .await
+            .unwrap();
+        assert!(cand.0.lock().unwrap().values().all(Option::is_none));
+    }
+
+    #[test]
     fn llm_candidate_render_includes_input() {
         let probe = Probe {
             id: "p".into(),
@@ -467,6 +542,7 @@ mod tests {
             family: ProbeFamily::Concept,
             domain_keywords: vec![],
             embedding: None,
+            system: None,
         };
         let rendered = LlmCandidate::render(&probe);
         assert!(rendered.contains("Do X"));

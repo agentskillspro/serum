@@ -83,6 +83,10 @@ pub struct Probe {
     /// Optional precomputed embedding of the expected output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f64>>,
+    /// Optional system prompt sent to the candidate with this probe. Overrides
+    /// the battery-level [`Psyche::system`]; absent means the battery's, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 impl Probe {
@@ -109,6 +113,7 @@ impl Probe {
             family: ProbeFamily::default(),
             domain_keywords: Vec::new(),
             embedding: None,
+            system: None,
         }
     }
 
@@ -121,6 +126,12 @@ impl Probe {
     /// Set the probe family.
     pub fn with_family(mut self, family: ProbeFamily) -> Self {
         self.family = family;
+        self
+    }
+
+    /// Set the system prompt sent to the candidate with this probe.
+    pub fn with_system(mut self, system: impl Into<String>) -> Self {
+        self.system = Some(system.into());
         self
     }
 }
@@ -159,6 +170,11 @@ pub struct Psyche {
     /// The anchor (reference) model whose responses define the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_model: Option<String>,
+    /// Optional system prompt sent to the candidate with every probe that does
+    /// not set its own `system`: the product's real system prompt, so the
+    /// battery tests the model as the product runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     /// The assessment battery.
     pub probes: Vec<Probe>,
     /// Domain keywords extracted from the formative corpus.
@@ -175,6 +191,11 @@ impl Psyche {
     /// Whether the battery is empty.
     pub fn is_empty(&self) -> bool {
         self.probes.is_empty()
+    }
+
+    /// The system prompt for `probe`: its own `system`, else the battery's.
+    pub fn system_for<'a>(&'a self, probe: &'a Probe) -> Option<&'a str> {
+        probe.system.as_deref().or(self.system.as_deref())
     }
 
     /// Check the battery is runnable: it has a name and at least one probe,
@@ -427,6 +448,7 @@ mod tests {
             family: ProbeFamily::categorize(instruction),
             domain_keywords: vec![],
             embedding: None,
+            system: None,
         }
     }
 
@@ -555,6 +577,7 @@ mod tests {
             vertical: None,
             description: None,
             anchor_model: None,
+            system: None,
             probes: vec![probe("p1", "Summarize", "x"), probe("p2", "Define", "y")],
             domain_keywords: vec![],
         };
@@ -589,6 +612,7 @@ mod tests {
             vertical: Some("dev-tools".into()),
             description: None,
             anchor_model: None,
+            system: None,
             probes: vec![probe("p1", "Summarize", "x")],
             domain_keywords: vec!["rust".into()],
         };
@@ -596,5 +620,33 @@ mod tests {
         let back: Psyche = serde_json::from_str(&json).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back.name, "Demo");
+    }
+
+    #[test]
+    fn system_prompt_is_optional_and_probes_override_the_battery() {
+        // Batteries written before `system` existed still load, and
+        // serialize without the field.
+        let old: Psyche = serde_json::from_str(
+            r#"{"name":"D","version":"1","probes":[{"id":"p1","instruction":"i","expected_output":"x"}]}"#,
+        )
+        .unwrap();
+        assert!(old.system.is_none() && old.probes[0].system.is_none());
+        assert_eq!(old.system_for(&old.probes[0]), None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("system"));
+
+        let b: Psyche = serde_json::from_str(
+            r#"{"name":"D","version":"1","system":"You are Acme's support bot.",
+                "probes":[{"id":"p1","instruction":"i","expected_output":"x"},
+                          {"id":"p2","instruction":"i","expected_output":"x","system":"Answer in French."}]}"#,
+        )
+        .unwrap();
+        assert!(b.validate().is_ok());
+        assert_eq!(
+            b.system_for(&b.probes[0]),
+            Some("You are Acme's support bot.")
+        );
+        assert_eq!(b.system_for(&b.probes[1]), Some("Answer in French."));
+        let back: Psyche = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back.probes[1].system.as_deref(), Some("Answer in French."));
     }
 }
