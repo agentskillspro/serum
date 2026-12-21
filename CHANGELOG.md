@@ -22,6 +22,7 @@ First public release.
 - HTTP timeouts and retries with backoff (429/5xx/timeouts, honouring `Retry-After`) for every provider.
 - Bounded probe concurrency (`-j`); failing probes are recorded and excluded instead of aborting the run (`--fail-on-error` to make them fatal).
 - In-browser verification of signed scorecards in `serum-wasm`.
+- Optional `system` prompt in batteries, at the top level or per probe (a probe's overrides the battery's). Model candidates receive it as a system message and `--cmd` candidates as `SERUM_PROBE_SYSTEM`; it is not sent to the judge. Batteries without it run as before.
 
 ### Changed
 - Account commands read `ASP_API_URL`, `ASP_API_KEY` and `ASP_CONFIG_DIR`, and store credentials in `<config dir>/agentskillspro/config.toml`.

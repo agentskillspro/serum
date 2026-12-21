@@ -86,7 +86,7 @@ fn tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": with(json!({
                 "battery": battery,
                 "model": model,
-                "cmd": {"type": "string", "description": "Shell command to test: each probe is written to its stdin; its stdout is the answer. SERUM_PROBE_ID and SERUM_PROBE_FAMILY are set."},
+                "cmd": {"type": "string", "description": "Shell command to test: each probe is written to its stdin; its stdout is the answer. SERUM_PROBE_ID, SERUM_PROBE_FAMILY and SERUM_PROBE_SYSTEM are set."},
                 "responses": {"type": "string", "description": "JSON file mapping probe id to a captured answer (replay)."},
                 "sign": {"type": "boolean", "description": "Sign the scorecard with the local key (requires `serum keygen` once); returns the signed envelope."}
             }), &run_opts), "required": ["battery"]},

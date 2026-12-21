@@ -70,7 +70,7 @@ serum assess support.json --cmd "claude -p"
 ```
 
 Each probe is piped to your command on stdin, and whatever it prints is the answer
-(`SERUM_PROBE_ID` / `SERUM_PROBE_FAMILY` are set too). You need no SDK and no code changes,
+(`SERUM_PROBE_ID` / `SERUM_PROBE_FAMILY`, and `SERUM_PROBE_SYSTEM` with the battery's system prompt, are set too). You need no SDK and no code changes,
 so RAG pipelines, agent frameworks and skill stacks can all be tested this way. Each call has
 one deadline (`--cmd-timeout`, default 120s); on timeout the whole process tree is stopped.
 
@@ -86,7 +86,9 @@ serum assess support.json                     # run it
 ```
 
 A battery is a small JSON file of probes, each with an instruction, an optional input and the
-answer a domain expert would sign off on. Version it next to your code. Browse the built-in
+answer a domain expert would sign off on. To test the model the way your product runs it, add
+your system prompt as `"system"` at the top of the battery (or on a single probe to override it);
+serum sends it to the model under test as a system message. Version it next to your code. Browse the built-in
 ones with `serum batteries list` / `serum batteries show legal`, or fetch more from the public
 registry with `serum batteries pull <name>`.
 

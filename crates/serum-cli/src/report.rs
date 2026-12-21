@@ -598,6 +598,7 @@ mod tests {
             family: ProbeFamily::Qa,
             domain_keywords: vec![],
             embedding: None,
+            system: None,
         };
         let mut a = Assessment::compute(
             "Demo & <Co>",

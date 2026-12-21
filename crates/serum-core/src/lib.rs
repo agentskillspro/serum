@@ -28,6 +28,7 @@
 //!     family: ProbeFamily::Compression,
 //!     domain_keywords: vec![],
 //!     embedding: None,
+//!     system: None,
 //! };
 //! let result = ProbeResult::evaluate(&probe, "ships wasm scoring", Some(9.0), None);
 //! let scorecard = Assessment::compute("Demo", "0.1.0", "gpt-x", vec![result]);

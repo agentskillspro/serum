@@ -471,6 +471,37 @@ fn cmd_candidate_receives_the_prompt_on_stdin() {
 
 #[cfg(unix)]
 #[test]
+fn cmd_candidate_receives_the_battery_system_prompt() {
+    let env = Env::new();
+    let battery = env.write(
+        "sys.json",
+        r#"{"name": "Sys", "version": "1.0.0", "system": "You are Acme's support assistant.",
+            "probes": [
+              {"id": "p1", "instruction": "Who are you?", "expected_output": "x"},
+              {"id": "p2", "instruction": "Who are you?", "expected_output": "x",
+               "system": "Answer in French."}]}"#,
+    );
+    let out = env
+        .serum()
+        .args([
+            "assess",
+            "--json",
+            "--cmd",
+            "printf %s \"$SERUM_PROBE_SYSTEM\"",
+        ])
+        .arg(&battery)
+        .output()
+        .unwrap();
+    let v = stdout_json(&out.stdout);
+    assert_eq!(
+        v["probe_results"][0]["response"],
+        "You are Acme's support assistant."
+    );
+    assert_eq!(v["probe_results"][1]["response"], "Answer in French.");
+}
+
+#[cfg(unix)]
+#[test]
 fn cmd_failures_and_timeouts_are_recorded_or_fatal() {
     let env = Env::new();
     let out = env

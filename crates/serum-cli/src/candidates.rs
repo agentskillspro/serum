@@ -13,7 +13,8 @@ use tokio::io::AsyncWriteExt;
 ///
 /// The prompt (instruction, plus `Input:` when the probe has one) is written
 /// to stdin; trimmed stdout is the response. The probe id and family are also
-/// exported as `SERUM_PROBE_ID` / `SERUM_PROBE_FAMILY`. A non-zero exit or a
+/// exported as `SERUM_PROBE_ID` / `SERUM_PROBE_FAMILY`, and its system prompt
+/// (empty when it has none) as `SERUM_PROBE_SYSTEM`. A non-zero exit or a
 /// timeout marks that probe as errored.
 pub struct CmdCandidate {
     command: String,
@@ -120,6 +121,7 @@ impl Candidate for CmdCandidate {
         command
             .env("SERUM_PROBE_ID", &probe.id)
             .env("SERUM_PROBE_FAMILY", family)
+            .env("SERUM_PROBE_SYSTEM", probe.system.as_deref().unwrap_or(""))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
