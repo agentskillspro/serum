@@ -49,10 +49,17 @@ download() {
 }
 
 build_from_source() {
-  [ -f "$SRC_DIR/crates/serum-cli/Cargo.toml" ] || return 1
   command -v cargo >/dev/null || { echo "cargo not found; install Rust (https://rustup.rs)" >&2; return 1; }
-  echo "no release binary available; building serum from $SRC_DIR" >&2
-  cargo install --locked --quiet --path "$SRC_DIR/crates/serum-cli" --root "$tmp/root"
+  if [ -f "$SRC_DIR/crates/serum-cli/Cargo.toml" ]; then
+    echo "no release binary available; building serum from $SRC_DIR" >&2
+    cargo install --locked --quiet --path "$SRC_DIR/crates/serum-cli" --root "$tmp/root"
+  else
+    # Run through curl | bash there is no checkout: build the requested tag,
+    # or main for "latest".
+    if [ "$VERSION" = latest ]; then ref=(--branch main); else ref=(--tag "$VERSION"); fi
+    echo "no release binary available; building serum ${ref[1]} from github.com/$REPO" >&2
+    cargo install --locked --quiet --git "https://github.com/$REPO" "${ref[@]}" --root "$tmp/root" serum-cli
+  fi
   cp "$tmp/root/bin/$bin" "$DEST/$bin"
 }
 
@@ -62,7 +69,7 @@ elif build_from_source; then
   echo "installed serum (built from source) to $DEST/$bin" >&2
 else
   echo "could not install serum: no release binary for ${asset:-this platform} at $base." >&2
-  echo "Install with cargo instead: cargo install serum-cli  (or: cargo install --git https://github.com/$REPO serum-cli)" >&2
+  echo "Install Rust (https://rustup.rs), then: cargo install --locked --git https://github.com/$REPO serum-cli" >&2
   exit 1
 fi
 

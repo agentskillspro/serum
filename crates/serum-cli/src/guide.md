@@ -118,7 +118,8 @@ GitHub Actions (no self-hosted runner needed; the action installs serum):
             if: always()
             with: { name: serum-report, path: serum.xml }
 
-Other CI: `cargo install serum-cli`, `npm i -g @agentskillspro/serum`, or a binary from
+Other CI: `cargo install --locked --git https://github.com/agentskillspro/serum serum-cli` (works before the first release), or, once
+0.1.0 is released, `cargo install serum-cli`, `npm i -g @agentskillspro/serum` or a binary from
 https://github.com/agentskillspro/serum/releases.
 
 ### Sign and verify results

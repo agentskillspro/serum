@@ -7,7 +7,9 @@ description: Test how an LLM or the user's own agent/app behaves in a domain (le
 
 serum is a CLI that runs a battery of behavioral probes against a model or a shell command, has an
 LLM judge grade each answer against a reference, and reports an AQ score (0–100). Run it with Bash.
-If `serum` isn't installed, use `npx -y @agentskillspro/serum` in its place (or `cargo install serum-cli`).
+If `serum` isn't installed, install it with `brew install agentskillspro/tap/serum` or
+`cargo install --locked --git https://github.com/agentskillspro/serum serum-cli` (the npm and crates.io packages are not
+published yet).
 
 Start with `serum guide`: it is the complete reference (JSON shapes, exit codes, CI, MCP). The
 essentials:
