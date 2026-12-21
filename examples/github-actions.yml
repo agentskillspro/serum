@@ -15,11 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install serum
-        run: |
-          curl -fsSL https://github.com/agentskillspro/serum/releases/latest/download/serum-linux-x86_64.tar.gz \
-            | tar -xz -C /usr/local/bin serum
-          serum --version
+      # Installs the serum CLI: the release binary when there is one, otherwise
+      # it builds the action's own checkout with cargo (a few minutes).
+      - uses: agentskillspro/serum@main
 
       - name: Assess
         env:

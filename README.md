@@ -21,7 +21,7 @@ gives you one number to compare, gate and sign: the **Alignment Quotient (AQ)**,
 <sub>Recorded run: three small local Ollama models on the built-in legal battery, judged by a fourth (`ollama/granite4:micro-h`). Your numbers depend on the models you pick.</sub>
 
 ```bash
-cargo install serum-cli          # or: npx @agentskillspro/serum
+brew install agentskillspro/tap/serum   # or: cargo install --locked --git https://github.com/agentskillspro/serum serum-cli
 serum doctor                     # what's ready, and the exact next command
 ```
 
@@ -111,22 +111,23 @@ the `SERUM_SIGNING_KEY` secret.
 ## Install
 
 > **Not published yet.** 0.1.0 has not been tagged, so the Cargo, npm, PyPI,
-> Scoop, Docker, binary and install-script options below will work once it is
+> Scoop, Docker and binary options below will work once it is
 > released ([#4](https://github.com/agentskillspro/serum/issues/4)). Until then,
-> use `brew install agentskillspro/tap/serum` or
-> `cargo install --locked --git https://github.com/agentskillspro/serum serum-cli`;
-> both build from source.
+> use `brew install agentskillspro/tap/serum`,
+> `cargo install --locked --git https://github.com/agentskillspro/serum serum-cli`
+> or the GitHub Action at `@main`; all three build from source. The install script
+> also falls back to that cargo command when there is no release binary.
 
 | | |
 |---|---|
 | **Homebrew** (macOS, Linux) | `brew install agentskillspro/tap/serum` |
-| **Cargo** | `cargo install serum-cli` (Rust 1.88+), or `cargo binstall serum-cli` for the prebuilt binary |
+| **Cargo** | Today: `cargo install --locked --git https://github.com/agentskillspro/serum serum-cli` (Rust 1.88+). After the release: `cargo install serum-cli`, or `cargo binstall serum-cli` for the prebuilt binary |
 | **npm** | `npm i -g @agentskillspro/serum` (installs `serum`), or prefix each command with `npx @agentskillspro/serum` |
 | **Python** | `pipx install serum-cli` or `uv tool install serum-cli`; one-off: `uvx --from serum-cli serum` |
 | **Scoop** (Windows) | `scoop bucket add agentskillspro https://github.com/agentskillspro/scoop-bucket` then `scoop install serum` |
 | **Docker** | `docker run --rm -v "$PWD:/work" ghcr.io/agentskillspro/serum assess demo --offline` |
 | **Binaries** | Linux (static), macOS (Intel/Apple Silicon), Windows on [GitHub Releases](https://github.com/agentskillspro/serum/releases), with `SHA256SUMS`; or `curl -fsSL https://raw.githubusercontent.com/agentskillspro/serum/main/scripts/install.sh \| bash` |
-| **GitHub Actions** | `- uses: agentskillspro/serum@main` |
+| **GitHub Actions** | `- uses: agentskillspro/serum@main` (works today: with no release binary it builds the action's own checkout, which takes a few minutes) |
 
 Then run `serum doctor`. It lists which providers are ready and prints the next command to run.
 With no key set, `serum assess demo --offline` shows the whole flow with a mock model; mock
