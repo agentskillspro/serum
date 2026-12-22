@@ -30,7 +30,7 @@ anyhow = "1.0"
 async-trait = "0.1"
 futures = "0.3"
 regex = "1.11"
-yaml-rust2 = "0.9"
+yaml-rust2 = "0.13"
 clap = { version = "4.5", features = ["derive"] }
 tokio = { version = "1.40", features = ["rt", "rt-multi-thread", "macros", "time"] }
 # HTTP client for the multi-provider LLM crate. rustls (no OpenSSL/native-tls),
