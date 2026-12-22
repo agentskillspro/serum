@@ -47,7 +47,9 @@ jobs:
       # Publish to the package registries: a tag push of a stable version.
       registries: ${{ steps.v.outputs.registries }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: v
         run: |
           cargo_version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
@@ -70,6 +72,15 @@ jobs:
             echo "publish=$publish"
             echo "registries=$registries"
           } >> "$GITHUB_OUTPUT"
+      - name: CHANGELOG.md has a section for this version
+        # Checked before anything is built or published: the GitHub Release
+        # notes are that section.
+        if: steps.v.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          grep -qF "## [$VERSION]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"; exit 1; }
 
   build:
     name: Build ${{ matrix.name }}
@@ -85,11 +96,13 @@ jobs:
           - { target: x86_64-pc-windows-msvc,     os: windows-latest, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: taiki-e/install-action@cross
+      - uses: taiki-e/install-action@90290de42468b269add7a2008c384b5c11daaaad # cross
         if: matrix.cross
       - name: Build
         shell: bash
@@ -117,7 +130,7 @@ jobs:
           else
             tar -czf "../../../dist/serum-${{ matrix.name }}.tar.gz" serum
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: serum-${{ matrix.name }}
           path: dist/*
@@ -131,11 +144,13 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: serum-*
           path: dist
@@ -167,13 +182,13 @@ jobs:
           docker run --rm serum:smoke --version
           docker run --rm serum:smoke assess demo --offline
           docker run --rm serum:smoke assess demo --offline --cmd cat
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-wheels
           path: wheels/*.whl
           retention-days: 3
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-manifests
           path: manifests/
@@ -188,18 +203,39 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: serum-*
           path: dist
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum -- ./* | sed "s|  ./|  |" > SHA256SUMS && cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: src
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            /^## \[/ { if (found) exit; if (index($0, "[" v "]")) { found=1; next } }
+            found && /^\[[^]]+\]: / { exit }
+            found { print }
+          ' src/CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"
+            exit 1
+          fi
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.version.outputs.version }}
           name: v${{ needs.version.outputs.version }}
           files: dist/*
+          # The CHANGELOG.md section, followed by GitHub's generated notes.
+          body_path: notes.md
           generate_release_notes: true
           fail_on_unmatched_files: true
           draft: true
@@ -211,8 +247,10 @@ jobs:
     if: needs.version.outputs.registries == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # Every publishable crate in dependency order; skips versions already on
       # crates.io so a partial release can be re-run.
       - run: bash scripts/publish-crates.sh
@@ -228,12 +266,14 @@ jobs:
       contents: read
       id-token: write # npm provenance
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: serum-*
           path: dist
@@ -270,11 +310,11 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pkg-wheels
           path: wheels
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: wheels/
           skip-existing: true
@@ -288,8 +328,10 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: serum-linux-*
           path: dist
@@ -307,14 +349,14 @@ jobs:
           minor=${VERSION%.*}
           major=${VERSION%%.*}
           echo "tags=$image:$VERSION,$image:$minor,$image:$major,$image:latest" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       # The Dockerfile only COPYs a prebuilt binary, so arm64 needs no emulation.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ctx
           file: packaging/docker/Dockerfile
@@ -339,7 +381,8 @@ jobs:
       - run: gh release edit "v${{ needs.version.outputs.version }}" --draft=false -R "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/checkout@v4
+      # Keeps the checkout credentials: the next step pushes the major tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: needs.version.outputs.prerelease != 'true'
       - name: Move the floating major tag
         if: needs.version.outputs.prerelease != 'true'
@@ -356,7 +399,7 @@ jobs:
     if: ${{ needs.version.outputs.registries == 'true' && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pkg-manifests
           path: manifests

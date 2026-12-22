@@ -37,8 +37,10 @@ Add one `ProviderSpec` entry to `crates/serum-llm/src/registry.rs` and a wire te
 
 ## Releasing
 
-1. Update `CHANGELOG.md` and bump `version` in the root `Cargo.toml` (and the internal
-   dependency versions next to it).
+1. Move the Unreleased notes in `CHANGELOG.md` under a `## [X.Y.Z] - YYYY-MM-DD` heading and
+   bump `version` in the root `Cargo.toml` (and the internal dependency versions next to it).
+   That section becomes the GitHub Release notes; without it the release stops before
+   anything is built or published.
 2. Merge to `main`, then tag: `git tag v0.1.1 && git push origin v0.1.1`.
 3. The `Release` workflow runs CI, builds binaries into a draft GitHub Release, publishes
    crates.io (`CARGO_REGISTRY_TOKEN`) and npm (`NPM_TOKEN`), then publishes the release. If a
