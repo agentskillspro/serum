@@ -9,7 +9,7 @@
 #     assess customer-support --cmd ./bot.sh --min-aq 70 --format junit --out serum.xml
 #
 # Alpine rather than scratch: `--cmd` candidates run through `sh -c`.
-FROM alpine:3.21
+FROM alpine:3.25
 ARG TARGETARCH
 COPY ${TARGETARCH}/serum /usr/local/bin/serum
 WORKDIR /work
