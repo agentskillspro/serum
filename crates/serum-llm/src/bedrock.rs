@@ -190,6 +190,9 @@ pub(crate) fn parse_response(model: &str, response: &Value) -> Result<Completion
         .ok_or_else(|| error("missing content"))?;
     let mut text = String::new();
     for block in blocks {
+        if block.as_object().is_none_or(|fields| fields.len() != 1) {
+            return Err(error("malformed Converse content block"));
+        }
         if let Some(part) = block["text"].as_str() {
             text.push_str(part);
         } else if !block["reasoningContent"].is_object() {
@@ -262,6 +265,8 @@ mod tests {
         }
         response["stopReason"] = json!("end_turn");
         response["output"]["message"]["content"] = json!([{"text":"pass"}, {"unexpected":1}]);
+        assert!(parse_response("m", &response).is_err());
+        response["output"]["message"]["content"] = json!([{"text":"pass", "toolUse":{}}]);
         assert!(parse_response("m", &response).is_err());
     }
 

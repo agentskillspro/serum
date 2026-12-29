@@ -27,6 +27,8 @@ explains why, what serum does about each way an evaluation can be gamed, and whe
 For a private battery evaluated on [Amazon Bedrock](../README.md#amazon-bedrock), set both
 `--model` and `--judge` explicitly to keep grading on AWS. Check their hosts with
 `--dry-run`. An inference profile can route requests beyond the region in the displayed host.
+Serum excludes malformed, filtered or truncated Bedrock answers from scoring. Use
+`--fail-on-error` to stop the run if any probe fails.
 
 ## Known gaps
 
