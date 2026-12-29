@@ -21,7 +21,7 @@
 //!
 //! ## Providers
 //!
-//! Three transports cover the majors (litellm's provider list):
+//! Four transports cover the majors (litellm's provider list):
 //!
 //! | Provider     | Transport         | Default base URL                                        | API key env(s)                          |
 //! |--------------|-------------------|---------------------------------------------------------|-----------------------------------------|
@@ -38,10 +38,9 @@
 //! | `azure`      | OpenAI-compatible | `$AZURE_API_BASE`                                      | `AZURE_API_KEY`                         |
 //! | `ollama`     | OpenAI-compatible | `${OLLAMA_API_BASE:-http://localhost:11434}/v1` (key optional) | `OLLAMA_API_KEY` (optional; Bearer for Ollama Cloud) |
 //! | `gemini`     | Gemini native     | `https://generativelanguage.googleapis.com/v1beta`    | `GEMINI_API_KEY` / `GOOGLE_API_KEY`     |
+//! | `bedrock`    | Bedrock Converse  | `https://bedrock-runtime.$AWS_REGION.amazonaws.com`     | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN` |
 //!
-//! **AWS Bedrock** (`bedrock`) and **Google Vertex** (`vertex`) are recognized
-//! but return [`LlmError::Unsupported`] — their SigV4 / OAuth service-account
-//! auth is planned (see the registry `TODO`s).
+//! **Google Vertex** (`vertex`) is recognized but returns [`LlmError::Unsupported`].
 //!
 //! ## Reliability
 //!
@@ -57,6 +56,7 @@
 //! ([`registry`]); adding a provider is one entry.
 
 mod anthropic;
+mod bedrock;
 mod client;
 mod error;
 mod gemini;

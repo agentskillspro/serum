@@ -485,6 +485,9 @@ async fn doctor(json: bool) -> Result<()> {
             );
             println!("  serum compare legal -m {model} -m <another provider/model>");
         }
+        None if statuses.iter().any(|s| s.ready && s.provider == "bedrock") => {
+            println!("  serum assess demo --model bedrock/amazon.nova-lite-v1:0 --dry-run");
+        }
         None => {
             println!("  No provider is ready. Export one key, e.g.:");
             println!("    export OPENAI_API_KEY=sk-...       (or ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, ...)");
@@ -507,6 +510,8 @@ async fn quickstart() {
     let statuses = providers::check_all().await;
     match providers::first_ready(&statuses) {
         Some(model) => println!("Ready to run live with {}.\n", style.cyan(&model)),
+        None if statuses.iter().any(|s| s.ready && s.provider == "bedrock") =>
+            println!("AWS credentials found. Select Bedrock explicitly with --model or --judge.\n"),
         None => println!(
             "No provider key found yet — set one (e.g. OPENAI_API_KEY) or start Ollama. `serum doctor` shows all options.\n"
         ),

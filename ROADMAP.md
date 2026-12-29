@@ -25,7 +25,7 @@ something here matters to you.
    gold"). This tests agents the way users meet them.
 4. **Item calibration.** Measure each probe's difficulty and how well it separates models, flag
    probes that don't discriminate, and suggest replacements.
-5. **More providers.** AWS Bedrock and Google Vertex.
+5. **More providers.** Google Vertex. [Amazon Bedrock](README.md#amazon-bedrock) is available on the development branch.
 6. **Pre-registered runs.** Commit to a battery, judge and model list before running, so a signed
    result also proves which runs were planned (closing the selective-reporting gap).
 

@@ -33,6 +33,12 @@ Models are `provider/model`: `anthropic/claude-sonnet-5-5`, `openai/gpt-4o-mini`
 xai, perplexity, fireworks, openrouter, together, azure. With no ready provider, `assess` falls back to the
 mock (labelled). `--offline` never calls a model provider.
 
+Select Amazon Bedrock explicitly with `--model bedrock/amazon.nova-lite-v1:0` or
+`--judge bedrock/<model-id>`. Set `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
+and, for temporary credentials, `AWS_SESSION_TOKEN`. `doctor` checks these variables locally.
+Bedrock never becomes the automatic candidate or judge. A live assessment signs billable
+Converse requests with these credentials.
+
 ### Validate a run and see where data goes (calls nothing)
 
     serum compare legal -m openai/gpt-4o-mini -m ollama/llama3.2 --judge anthropic/claude-sonnet-5-5 --dry-run --json

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::error::LlmError;
 use crate::message::{ChatMessage, Completion};
 use crate::registry::{self, BaseUrl, ProviderSpec, Transport};
-use crate::{anthropic, gemini, openai};
+use crate::{anthropic, bedrock, gemini, openai};
 
 /// The default `max_tokens` requested when none is configured.
 pub const DEFAULT_MAX_TOKENS: u32 = 1024;
@@ -34,6 +34,7 @@ pub struct LlmClient {
     keys: HashMap<String, String>,
     /// Explicit per-provider base URLs (override env / defaults).
     base_urls: HashMap<String, String>,
+    bedrock: Option<bedrock::Config>,
     max_tokens: u32,
     max_retries: u32,
     retry_base_delay: Duration,
@@ -94,9 +95,10 @@ impl LlmClient {
             Transport::Anthropic => self.call_anthropic(spec, model_id, messages).await,
             Transport::OpenAiCompat => self.call_openai(spec, model_id, messages).await,
             Transport::Gemini => self.call_gemini(spec, model_id, messages).await,
+            Transport::Bedrock => self.call_bedrock(model_id, messages).await,
             Transport::Unsupported => Err(LlmError::Unsupported(
                 provider.to_string(),
-                "heavier auth (SigV4 / OAuth) is future work — see registry TODOs".into(),
+                "OAuth is future work — see registry TODOs".into(),
             )),
         }
     }
@@ -229,6 +231,31 @@ impl LlmClient {
         gemini::parse_response(model_id, &v)
     }
 
+    async fn call_bedrock(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+    ) -> Result<Completion, LlmError> {
+        let local = self.base_urls.get("bedrock").map(String::as_str);
+        if self.keys.contains_key("bedrock") || (local.is_some() && self.bedrock.is_none()) {
+            return Err(LlmError::BedrockConfiguration(
+                "use AWS signing credentials, with explicit bedrock_credentials for a local endpoint",
+            ));
+        }
+        let config = self
+            .bedrock
+            .clone()
+            .unwrap_or_else(bedrock::Config::from_env);
+        let url = bedrock::url(&config.endpoint()?, model, local)?;
+        let body = bedrock::body(messages, self.max_tokens);
+        let response = self
+            .send_with("bedrock", None, || {
+                config.signed_request(&self.http, &url, &body, std::time::SystemTime::now())
+            })
+            .await?;
+        bedrock::parse_response(model, &response)
+    }
+
     /// Send a request, retrying transient failures (429, 5xx, timeouts —
     /// including a body that stalls after the headers — and connection
     /// errors) with exponential backoff and jitter, honouring a server-supplied
@@ -240,13 +267,25 @@ impl LlmClient {
         req: reqwest::RequestBuilder,
         secret: Option<&str>,
     ) -> Result<Value, LlmError> {
-        let mut attempt = 0u32;
-        loop {
-            // JSON bodies are buffered, so the builder is always cloneable.
-            let this_try = req.try_clone().ok_or_else(|| LlmError::Transport {
+        self.send_with(provider, secret, || {
+            req.try_clone().ok_or_else(|| LlmError::Transport {
                 provider: provider.to_string(),
                 message: "request body is not retryable".into(),
-            })?;
+            })
+        })
+        .await
+    }
+
+    // Sign time-sensitive requests once per attempt, after any Retry-After delay.
+    async fn send_with(
+        &self,
+        provider: &str,
+        secret: Option<&str>,
+        request: impl Fn() -> Result<reqwest::RequestBuilder, LlmError>,
+    ) -> Result<Value, LlmError> {
+        let mut attempt = 0u32;
+        loop {
+            let this_try = request()?;
             let can_retry = attempt < self.max_retries;
             let resp = match this_try.send().await {
                 Ok(resp) => resp,
@@ -264,6 +303,9 @@ impl LlmClient {
                 tokio::time::sleep(wait).await;
                 attempt += 1;
                 continue;
+            }
+            if provider == "bedrock" && !status.is_success() {
+                return Err(bedrock::api_error(&resp));
             }
             let text = match resp.text().await {
                 Ok(t) => t,
@@ -395,6 +437,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 pub struct LlmClientBuilder {
     keys: HashMap<String, String>,
     base_urls: HashMap<String, String>,
+    bedrock: Option<bedrock::Config>,
     max_tokens: Option<u32>,
     timeout: Option<Duration>,
     max_retries: Option<u32>,
@@ -424,8 +467,31 @@ impl LlmClientBuilder {
     }
 
     /// Set an explicit base URL for a provider (overrides the default / env).
+    /// For Bedrock, only loopback HTTP origins with explicit credentials are allowed.
     pub fn base_url(mut self, provider: impl Into<String>, url: impl Into<String>) -> Self {
         self.base_urls.insert(provider.into(), url.into());
+        self
+    }
+
+    /// Set a complete AWS identity and region instead of reading the environment.
+    /// Include the session token when using temporary credentials.
+    pub fn bedrock_credentials(
+        mut self,
+        region: impl Into<String>,
+        access_key_id: impl Into<String>,
+        secret_access_key: impl Into<String>,
+        session_token: Option<String>,
+    ) -> Self {
+        self.bedrock = Some(bedrock::Config {
+            region: region.into(),
+            credentials: aws_credential_types::Credentials::new(
+                access_key_id,
+                secret_access_key,
+                session_token,
+                None,
+                "serum",
+            ),
+        });
         self
     }
 
@@ -478,6 +544,7 @@ impl LlmClientBuilder {
             http,
             keys: self.keys,
             base_urls: self.base_urls,
+            bedrock: self.bedrock,
             max_tokens: self.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             max_retries,
             retry_base_delay: self.retry_base_delay.unwrap_or(Duration::from_millis(500)),
@@ -513,10 +580,10 @@ mod tests {
     async fn unsupported_provider_errors() {
         let c = LlmClient::builder().build();
         let err = c
-            .complete("bedrock/claude", &[ChatMessage::user("hi")])
+            .complete("vertex/gemini", &[ChatMessage::user("hi")])
             .await
             .unwrap_err();
-        assert!(matches!(err, LlmError::Unsupported(p, _) if p == "bedrock"));
+        assert!(matches!(err, LlmError::Unsupported(p, _) if p == "vertex"));
     }
 
     #[tokio::test]

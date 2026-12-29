@@ -103,6 +103,59 @@ fn doctor_sees_a_key() {
     assert_eq!(v["default_model"], "groq/llama-3.3-70b-versatile");
 }
 
+#[test]
+fn bedrock_readiness_and_run_plan_use_the_same_environment() {
+    let env = Env::new();
+    for (region, access, secret, ready) in [
+        ("us-east-1", "test-id", "test-secret", true),
+        ("us-east-1", "test-id", " ", false),
+        ("us-east-1", "", "test-secret", false),
+        ("", "test-id", "test-secret", false),
+        ("us-east-1.example.org", "test-id", "test-secret", false),
+    ] {
+        let run = |args: &[&str]| {
+            let result = env
+                .serum()
+                .args(args)
+                .env("AWS_REGION", region)
+                .env("AWS_ACCESS_KEY_ID", access)
+                .env("AWS_SECRET_ACCESS_KEY", secret)
+                .env("AWS_BEARER_TOKEN_BEDROCK", "unused-key")
+                .assert()
+                .success();
+            let out = &result.get_output().stdout;
+            assert!(!String::from_utf8_lossy(out).contains("test-secret"));
+            stdout_json(out)
+        };
+        let doctor = run(&["doctor", "--json"]);
+        let bedrock = doctor["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider"] == "bedrock")
+            .unwrap();
+        assert_eq!(bedrock["ready"], ready);
+        assert!(doctor["default_model"].is_null() && doctor["judge"].is_null());
+
+        let plan = run(&[
+            "assess",
+            "demo",
+            "--model",
+            "bedrock/amazon.nova-lite-v1:0",
+            "--judge",
+            "bedrock/us.amazon.nova-lite-v1:0",
+            "--dry-run",
+            "--json",
+        ]);
+        assert_eq!(plan["ready"], ready);
+        if region == "us-east-1" {
+            let host = "bedrock-runtime.us-east-1.amazonaws.com";
+            assert_eq!(plan["candidates"][0]["destination"], host);
+            assert_eq!(plan["judge"]["destination"], host);
+        }
+    }
+}
+
 // --- score -----------------------------------------------------------------------
 
 #[test]
@@ -298,7 +351,7 @@ fn unprefixed_model_is_an_error() {
 fn unsupported_provider_is_explained() {
     Env::new()
         .serum()
-        .args(["assess", "demo", "--model", "bedrock/claude"])
+        .args(["assess", "demo", "--model", "vertex/gemini"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("planned"));

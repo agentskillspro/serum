@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    /// A system / developer instruction. Anthropic and Gemini hoist these into
+    /// A system / developer instruction. Anthropic, Gemini and Bedrock put these in
     /// a dedicated top-level field; OpenAI-compatible transports keep them as a
     /// `system`-role message.
     System,

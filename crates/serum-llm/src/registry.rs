@@ -16,6 +16,8 @@ pub enum Transport {
     OpenAiCompat,
     /// Google Gemini native `generateContent`.
     Gemini,
+    /// Amazon Bedrock Runtime Converse, signed with AWS credentials.
+    Bedrock,
     /// Recognized but not implemented in this build (heavier auth — future work).
     Unsupported,
 }
@@ -29,7 +31,7 @@ pub enum BaseUrl {
     EnvOr(&'static str, &'static str),
     /// Must come from an env var; no default (Azure).
     EnvRequired(&'static str),
-    /// No base URL applies (Gemini uses a fixed host internally / stubs).
+    /// Resolved by the transport (Bedrock) or unavailable (stubs).
     None,
 }
 
@@ -163,16 +165,14 @@ pub(crate) const PROVIDERS: &[ProviderSpec] = &[
         key_optional: false,
         default_model: "gemini-2.5-flash",
     },
-    // --- Stubbed (heavier auth — future work) ----------------------------
-    // TODO(bedrock): AWS Bedrock uses SigV4 request signing; wire it behind a
-    // dedicated transport once the aws-sigv4 dependency is acceptable.
+    // --- Amazon Bedrock Runtime ------------------------------------------
     ProviderSpec {
         name: "bedrock",
-        transport: Transport::Unsupported,
+        transport: Transport::Bedrock,
         base_url: BaseUrl::None,
         api_key_envs: &[],
         key_optional: true,
-        default_model: "",
+        default_model: "amazon.nova-lite-v1:0",
     },
     // TODO(vertex): Google Vertex AI uses OAuth2 service-account tokens (ADC);
     // wire it once the google-auth flow is available.
@@ -200,7 +200,7 @@ pub fn provider_names() -> &'static [&'static str] {
 }
 
 /// Whether the `provider/` prefix of `model` is a provider this crate knows how
-/// to reach (including the stubbed `bedrock`/`vertex`).
+/// to reach (including the stubbed `vertex`).
 pub fn provider_is_known(model: &str) -> bool {
     split_model(model).and_then(|(p, _)| lookup(p)).is_some()
 }
@@ -222,6 +222,9 @@ pub fn credentials_available(model: &str) -> bool {
     if spec.transport == Transport::Unsupported {
         return false;
     }
+    if spec.transport == Transport::Bedrock {
+        return crate::bedrock::Config::from_env().endpoint().is_ok();
+    }
     let env_set = |e: &&str| std::env::var(e).map(|v| !v.is_empty()).unwrap_or(false);
     // A provider whose endpoint must come from the environment (Azure) is not
     // ready without it, whatever keys are set.
@@ -241,6 +244,11 @@ pub fn credentials_available(model: &str) -> bool {
         return spec.api_key_envs.iter().any(env_set) || base_env.is_some_and(|e| env_set(&e));
     }
     spec.api_key_envs.iter().any(env_set)
+}
+
+/// Regional Runtime host for run plans, even when credentials are missing.
+pub fn bedrock_host() -> Option<String> {
+    crate::bedrock::host(&std::env::var("AWS_REGION").ok()?).ok()
 }
 
 /// Look up a provider's [`ProviderSpec`] by its litellm name.
@@ -327,6 +335,7 @@ mod tests {
             .iter()
             .any(|p| p.transport == Transport::OpenAiCompat));
         assert!(PROVIDERS.iter().any(|p| p.transport == Transport::Gemini));
+        assert!(PROVIDERS.iter().any(|p| p.transport == Transport::Bedrock));
         assert!(PROVIDERS
             .iter()
             .any(|p| p.transport == Transport::Unsupported));
