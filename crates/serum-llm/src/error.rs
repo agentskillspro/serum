@@ -26,8 +26,11 @@ pub enum LlmError {
     #[error("missing base URL for provider `{0}`")]
     MissingBaseUrl(String),
 
-    /// The provider is recognized but not implemented in this build
-    /// (e.g. AWS Bedrock, Google Vertex — heavier auth, future work).
+    /// Missing or invalid AWS signing configuration.
+    #[error("invalid Bedrock configuration: {0}")]
+    BedrockConfiguration(&'static str),
+
+    /// The provider is recognized but not implemented in this build (Google Vertex).
     #[error("provider `{0}` is not supported yet: {1}")]
     Unsupported(String, String),
 

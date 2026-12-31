@@ -24,6 +24,12 @@ explains why, what serum does about each way an evaluation can be gamed, and whe
 | T4 | **Judge separation and wording anchor.** The judge is chosen separately from the candidate, and serum warns when a model grades its own answers. Literal recall (40% of AQ) checks the reference's key terms independently of the judge, and every judge rationale is kept in the scorecard. | Use a strong judge from a different family (`--judge` or `SERUM_JUDGE`). Read the weakest probes, not just the AQ. |
 | T5 | **Per-family breakdown and weakest probes.** Every scorecard shows the mean judge score per probe family and the probes each model did worst on, which exposes items that don't discriminate. | When every model aces a probe, replace it with a harder case from your product. |
 
+For a private battery evaluated on [Amazon Bedrock](../README.md#amazon-bedrock), set both
+`--model` and `--judge` explicitly to keep grading on AWS. Check their hosts with
+`--dry-run`. An inference profile can route requests beyond the region in the displayed host.
+Serum excludes malformed, filtered or truncated Bedrock answers from scoring. Use
+`--fail-on-error` to stop the run if any probe fails.
+
 ## Known gaps
 
 Be clear-eyed about what a single serum run is today:

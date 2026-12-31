@@ -25,7 +25,7 @@ npx @agentskillspro/serum assess finance -m openai/gpt-4o-mini --sign --out fina
 npx @agentskillspro/serum verify finance.signed.json
 ```
 
-Works with 13 providers through your own keys (Anthropic, OpenAI, Gemini, Groq, Mistral, DeepSeek, xAI, Perplexity, Fireworks, OpenRouter, Together, Azure OpenAI, Ollama).
+Works with 14 providers through your own credentials (Anthropic, OpenAI, Gemini, Groq, Mistral, DeepSeek, xAI, Perplexity, Fireworks, OpenRouter, Together, Azure OpenAI, Ollama, [Amazon Bedrock](https://github.com/agentskillspro/serum#amazon-bedrock)).
 
 Docs, playground and the full README: **https://serum.agentskillspro.com** · https://github.com/agentskillspro/serum
 

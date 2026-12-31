@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serum_llm::{registry, Transport};
 
-/// Preference order when picking a provider automatically.
+/// Display order and preference order for automatic selection.
 const PREFERENCE: &[&str] = &[
     "anthropic",
     "openai",
@@ -21,7 +21,11 @@ const PREFERENCE: &[&str] = &[
     "perplexity",
     "azure",
     "ollama",
+    "bedrock",
 ];
+
+const BEDROCK_SETUP: &str =
+    "set AWS_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (plus AWS_SESSION_TOKEN for temporary credentials)";
 
 /// One provider's status.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -111,7 +115,13 @@ pub async fn check_all() -> Vec<Status> {
         }
         let ready = serum_llm::credentials_available(&model);
         let envs = spec.api_key_envs.join(" or ");
-        let detail = if ready {
+        let detail = if spec.transport == Transport::Bedrock {
+            if ready {
+                "AWS credentials found, select explicitly with --model or --judge".into()
+            } else {
+                BEDROCK_SETUP.into()
+            }
+        } else if ready {
             "key found in environment".to_string()
         } else if *name == "azure" {
             format!("set {envs} and AZURE_API_BASE")
@@ -167,11 +177,12 @@ pub async fn ollama_hint(model: &str) -> Option<String> {
     }
 }
 
-/// The first ready provider's default model, in preference order.
+/// General AWS credentials may already be present for unrelated tasks.
+/// Only send probes or reference answers to Bedrock on explicit selection.
 pub fn first_ready(statuses: &[Status]) -> Option<String> {
     statuses
         .iter()
-        .find(|s| s.ready)
+        .find(|s| s.ready && s.provider != "bedrock")
         .and_then(|s| s.default_model.clone())
 }
 
@@ -188,6 +199,7 @@ pub fn not_ready_hint(model: &str) -> String {
         Some(spec) if spec.transport == Transport::Unsupported => {
             format!("`{provider}` is planned but not supported yet")
         }
+        Some(spec) if spec.transport == Transport::Bedrock => BEDROCK_SETUP.into(),
         Some(spec) if provider == "ollama" => {
             let _ = spec;
             "no Ollama daemon answered (start it with `ollama serve`, or set OLLAMA_API_BASE)"
@@ -209,6 +221,9 @@ pub fn destination(model: &str) -> String {
     let Some(spec) = registry::provider(provider) else {
         return "unknown".into();
     };
+    if spec.transport == Transport::Bedrock {
+        return registry::bedrock_host().unwrap_or_else(|| "set AWS_REGION".into());
+    }
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let base = match spec.base_url {
         registry::BaseUrl::Fixed(url) => Some(url.to_string()),
@@ -252,6 +267,6 @@ mod tests {
         assert_eq!(destination("openai/gpt-4o-mini"), "api.openai.com");
         assert_eq!(destination("anthropic/x"), "api.anthropic.com");
         assert_eq!(destination("bogus/x"), "unknown");
-        assert_eq!(destination("bedrock/x"), "unsupported");
+        assert_eq!(destination("vertex/x"), "unsupported");
     }
 }

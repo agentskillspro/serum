@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Assess and grade text with `bedrock/<model-id>` through Amazon Bedrock Converse. `serum doctor`
+  checks AWS environment credentials and `--dry-run` shows the regional Runtime host.
+  Malformed or incomplete responses cannot supply a score.
+
 ## [0.1.0] - Unreleased
 
 First public release.

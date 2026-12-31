@@ -13,7 +13,7 @@ gives you one number to compare, gate and sign: the **Alignment Quotient (AQ)**,
 - **Runs on your machine** with your own provider keys or a local Ollama. No account, no
   dashboard. Probes go only to the model you test and the judge you pick (a local Ollama for
   both keeps everything on your machine), and `--dry-run` shows exactly where before anything runs.
-- **13 providers** through one `provider/model` string, or **any program** with `--cmd`.
+- **14 providers** through one `provider/model` string, or **any program** with `--cmd`.
 - **Six domain batteries built in**, plus `serum init` for your own.
 
 ![serum compare ranks three local models on the legal battery: granite4:1b-h first at AQ 61.7 (MODERATE), then granite4:350m-h at 44.6 and qwen2.5-0.5b at 39.5](https://raw.githubusercontent.com/agentskillspro/serum/main/docs/screenshots/compare.png)
@@ -150,9 +150,10 @@ Use `provider/model`, e.g. `anthropic/claude-sonnet-5-5`, `openai/gpt-4o-mini`,
 | `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `groq`, `mistral`, `deepseek`, `xai`, `perplexity`, `fireworks`, `openrouter`, `together` | `<PROVIDER>_API_KEY` (`PERPLEXITYAI_API_KEY`, `TOGETHER_API_KEY`) |
 | `azure` | `AZURE_API_KEY` + `AZURE_API_BASE` (+ optional `AZURE_API_VERSION`) |
+| `bedrock` | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` for temporary credentials |
 | `ollama` | none for a local daemon; `OLLAMA_API_BASE`, `OLLAMA_API_KEY` for Ollama Cloud |
 
-AWS Bedrock and Google Vertex are planned. Requests time out (`SERUM_HTTP_TIMEOUT_SECS`, default
+Google Vertex is planned. Requests time out (`SERUM_HTTP_TIMEOUT_SECS`, default
 120), and 429/5xx responses are retried with backoff (`SERUM_MAX_RETRIES`, default 3). A probe that
 still fails is reported and left out of the score instead of sinking the whole run; use
 `--fail-on-error` to make it fatal.
@@ -163,6 +164,27 @@ nothing leaves your machine. The judge receives each probe's instruction and inp
 reference answer and the candidate's answer. Every run prints the candidate and judge and their
 hosts before it starts, and `--dry-run` prints that plan without calling anything. Use a strong
 model as the judge, and one from a different family than the candidates where you can.
+
+### Amazon Bedrock
+
+Select `bedrock/<model-id>` explicitly as a candidate or judge. General AWS credentials alone
+never trigger model calls. Serum signs [Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)
+requests with SigV4 using the environment variables above. Export credentials from your shell
+or AWS tooling first. Serum does not load profiles or use Bedrock bearer keys.
+
+With `bedrock:InvokeModel` permission on your chosen models, preview an assessment:
+
+```sh
+export AWS_REGION=us-east-1
+serum doctor
+serum assess demo --model bedrock/amazon.nova-lite-v1:0 \
+  --judge bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0 --dry-run --json
+```
+
+`doctor` checks local configuration. Remove `--dry-run` to send the probes and grading data
+to AWS and incur inference charges. Choose IDs available in your region. An inference profile
+such as the US judge above can route requests across regions and requires access to its
+destination models.
 
 ## Command reference
 
